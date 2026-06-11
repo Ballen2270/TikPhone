@@ -22,3 +22,42 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# ---- Build ----
+target/
+build/
+out/
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Node.js / Frontend ----
+node_modules/
+dist/
+.env.local
+.env.*.local
+*.tsbuildinfo
+
+# ---- Java ----
+*.factorypath
+
+# ---- Trellis / AI ----
+.trellis/workspace/
+.agents/
+.qoder/
+.codex/
+.claude/
+
+# ---- Secrets ----
+*.env
+!.env.development
+!.env.production

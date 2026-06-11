@@ -1,0 +1,25 @@
+spring:
+  # MySQL
+  datasource:
+    url: jdbc:mysql://localhost:3306/tikphone?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Africa/Lagos&allowPublicKeyRetrieval=true
+    username: root
+    password: root
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+
+  # Redis
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password:
+      database: 0
+      timeout: 5000ms
+
+# Logging
+logging:
+  level:
+    com.tikphone: debug
+    com.baomidou.mybatisplus: debug
