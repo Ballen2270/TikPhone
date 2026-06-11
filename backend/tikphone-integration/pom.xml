@@ -19,5 +19,17 @@
             <groupId>com.tikphone</groupId>
             <artifactId>tikphone-common</artifactId>
         </dependency>
+
+        <!-- Spring WebFlux (WebClient only, does not change Servlet container) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webflux</artifactId>
+        </dependency>
+
+        <!-- ShedLock for distributed scheduled tasks -->
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-spring</artifactId>
+        </dependency>
     </dependencies>
 </project>

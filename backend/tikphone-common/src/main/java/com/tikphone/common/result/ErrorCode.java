@@ -47,7 +47,30 @@ public enum ErrorCode {
 
     // ====== Validation ======
     VALIDATION_ERROR(6001, "Validation error"),
-    DUPLICATE_REQUEST(6002, "Duplicate request");
+    DUPLICATE_REQUEST(6002, "Duplicate request"),
+
+    // ====== Integration - TikTok ======
+    TIKTOK_AUTH_CONFIG_NOT_FOUND(7001, "TikTok授权配置不存在"),
+    TIKTOK_AUTH_NOT_AUTHORIZED(7002, "TikTok尚未授权或授权已过期"),
+    TIKTOK_AUTH_CALLBACK_FAILED(7003, "TikTok授权回调失败"),
+    TIKTOK_TOKEN_REFRESH_FAILED(7004, "TikTok Token刷新失败"),
+    TIKTOK_API_CALL_FAILED(7005, "TikTok API调用失败"),
+    TIKTOK_VIDEO_UPLOAD_FAILED(7006, "TikTok视频上传失败"),
+    TIKTOK_AD_CREATE_FAILED(7007, "TikTok广告创建失败"),
+    TIKTOK_VIDEO_CONFIG_NOT_FOUND(7008, "视频配置不存在"),
+    TIKTOK_VIDEO_CODE_EXISTS(7009, "视频标识码已存在"),
+    TIKTOK_STATE_INVALID(7010, "OAuth state验证失败"),
+    TIKTOK_STATE_EXPIRED(7011, "OAuth state已过期"),
+    TIKTOK_RATE_LIMITED(7012, "TikTok API请求频率超限"),
+
+    // ====== Integration - WhatsApp ======
+    WHATSAPP_LINK_NOT_FOUND(7101, "WhatsApp链接不存在"),
+    WHATSAPP_NO_AVAILABLE_LINK(7102, "没有可用的WhatsApp客服链接"),
+    WHATSAPP_LINK_URL_EXISTS(7103, "WhatsApp链接URL已存在"),
+
+    // ====== Integration - Redirect ======
+    REDIRECT_VIDEO_NOT_FOUND(7201, "短链对应的视频不存在或已停用"),
+    REDIRECT_VIDEO_CODE_INVALID(7202, "无效的视频标识码");
 
     private final int code;
     private final String message;

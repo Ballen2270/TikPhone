@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.tikphone.integration.analytics.mapper.TikTokClickEventMapper">
+
+    <!-- Aggregate stats by video -->
+    <select id="statsByVideo" resultType="com.tikphone.integration.analytics.vo.ClickStatsVO">
+        SELECT video_code,
+               video_config_id,
+               COUNT(*)        AS clickCount,
+               COUNT(DISTINCT ip) AS uniqueIpCount,
+               MIN(click_time) AS firstClick,
+               MAX(click_time) AS lastClick
+        FROM tiktok_click_event
+        WHERE is_deleted = 0
+          AND click_time BETWEEN #{startDate} AND #{endDate}
+          AND org_id = #{orgId}
+        GROUP BY video_code, video_config_id
+        ORDER BY clickCount DESC
+    </select>
+
+    <!-- Trend by date -->
+    <select id="statsByDate" resultType="com.tikphone.integration.analytics.vo.ClickTrendVO">
+        SELECT DATE(click_time)   AS clickDate,
+               COUNT(*)           AS clickCount,
+               COUNT(DISTINCT ip) AS uniqueIpCount
+        FROM tiktok_click_event
+        WHERE is_deleted = 0
+          AND click_time BETWEEN #{startDate} AND #{endDate}
+          AND org_id = #{orgId}
+          AND (#{videoConfigId} IS NULL OR video_config_id = #{videoConfigId})
+        GROUP BY DATE(click_time)
+        ORDER BY clickDate
+    </select>
+
+    <!-- Stats by source account -->
+    <select id="statsBySource" resultType="com.tikphone.integration.analytics.vo.ClickStatsVO">
+        SELECT source_account_id,
+               COUNT(*)           AS clickCount,
+               COUNT(DISTINCT ip) AS uniqueIpCount
+        FROM tiktok_click_event
+        WHERE is_deleted = 0
+          AND click_time BETWEEN #{startDate} AND #{endDate}
+          AND org_id = #{orgId}
+        GROUP BY source_account_id
+        ORDER BY clickCount DESC
+    </select>
+
+    <!-- Summary totals -->
+    <select id="summaryStats" resultType="com.tikphone.integration.analytics.vo.ClickStatsVO">
+        SELECT COUNT(*)           AS clickCount,
+               COUNT(DISTINCT ip) AS uniqueIpCount,
+               MIN(click_time)    AS firstClick,
+               MAX(click_time)    AS lastClick
+        FROM tiktok_click_event
+        WHERE is_deleted = 0
+          AND click_time BETWEEN #{startDate} AND #{endDate}
+          AND org_id = #{orgId}
+    </select>
+
+</mapper>

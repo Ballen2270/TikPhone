@@ -51,3 +51,19 @@ knife4j:
 tikphone:
   jwt:
     secret: TikPhoneSecretKeyFor2026MustBeAtLeast32CharsLong!!
+  # TikTok Business API config (no real credentials in code)
+  tiktok:
+    base-url: https://business-api.tiktok.com/open_api/v1.3
+    auth-url: https://business-api.tiktok.com/portal/auth
+    token-url: https://business-api.tiktok.com/open_api/v1.3/oauth2/access_token/
+    refresh-token-url: https://business-api.tiktok.com/open_api/v1.3/oauth2/refresh_token/
+    callback-path: /api/v1/tiktok/auth/callback
+    token-refresh-before-expiry-hours: 4
+    token-check-interval-hours: 20
+    default-whatsapp-url: https://wa.me/2348000000000
+  # Integration async config
+  integration:
+    async:
+      core-pool-size: 4
+      max-pool-size: 8
+      queue-capacity: 500

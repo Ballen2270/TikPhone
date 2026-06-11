@@ -38,6 +38,10 @@ public class SecurityConfig {
                 .requestMatchers("/doc.html", "/webjars/**", "/v3/api-docs/**", "/swagger-resources/**").permitAll()
                 // Flyway repair (dev only)
                 .requestMatchers("/api/v1/auth/**").permitAll()
+                // TikTok short link redirect (public, no JWT required)
+                .requestMatchers("/t/**").permitAll()
+                // TikTok OAuth callback (public)
+                .requestMatchers("/api/v1/tiktok/auth/callback").permitAll()
                 // All other requests need authentication
                 .anyRequest().authenticated()
             )
