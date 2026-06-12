@@ -26,6 +26,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ElMessageBox } from 'element-plus'
@@ -34,19 +35,24 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 
-const navItems = [
-  { path: '/dashboard', title: '老板看板', icon: 'Monitor' },
-  { path: '/customers', title: '客户管理', icon: 'User' },
-  { path: '/follow-ups', title: '跟进记录', icon: 'Edit' },
-  { path: '/quotations', title: '报价管理', icon: 'Money' },
-  { path: '/appointments', title: '预约管理', icon: 'Calendar' },
-  { path: '/orders', title: '销售订单', icon: 'List' },
-  { path: '/inventory', title: '手机库存', icon: 'Iphone' },
-  { path: '/stock-in', title: '入库管理', icon: 'Download' },
-  { path: '/stock-out', title: '出库管理', icon: 'Upload' },
-  { path: '/installments', title: '分期管理', icon: 'CreditCard' },
-  { path: '/system', title: '系统管理', icon: 'Setting' },
+const allNavItems = [
+  { path: '/dashboard', title: '老板看板', icon: 'Monitor', permission: 'dashboard:view' },
+  { path: '/customers', title: '客户管理', icon: 'User', permission: 'crm:customer:view' },
+  { path: '/follow-ups', title: '跟进记录', icon: 'Edit', permission: 'crm:followup:view' },
+  { path: '/quotations', title: '报价管理', icon: 'Money', permission: 'crm:quotation:view' },
+  { path: '/appointments', title: '预约管理', icon: 'Calendar', permission: 'crm:appointment:view' },
+  { path: '/orders', title: '销售订单', icon: 'List', permission: 'sales:order:view' },
+  { path: '/inventory', title: '手机库存', icon: 'Iphone', permission: 'inventory:stock:view' },
+  { path: '/stock-in', title: '入库管理', icon: 'Download', permission: 'inventory:stockin:view' },
+  { path: '/stock-out', title: '出库管理', icon: 'Upload', permission: 'inventory:stockout:view' },
+  { path: '/installments', title: '分期管理', icon: 'CreditCard', permission: 'sales:installment:view' },
+  { path: '/system', title: '系统管理', icon: 'Setting', permission: 'system:manage' },
 ]
+
+// Filter nav items by current user's permissions
+const navItems = computed(() =>
+  allNavItems.filter(item => authStore.hasPermission(item.permission))
+)
 
 function isActive(path: string): boolean {
   return route.path === path

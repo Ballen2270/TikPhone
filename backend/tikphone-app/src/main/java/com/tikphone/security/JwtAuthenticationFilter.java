@@ -17,6 +17,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,10 +49,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String roleCodes = claims.get("roleCodes", String.class);
 
                 // Build authorities from role codes
-                List<SimpleGrantedAuthority> authorities = Stream.of(roleCodes.split(","))
-                        .filter(StringUtils::hasText)
-                        .map(role -> new SimpleGrantedAuthority("ROLE_" + role.trim()))
-                        .toList();
+                List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+                if (StringUtils.hasText(roleCodes)) {
+                    authorities.addAll(Stream.of(roleCodes.split(","))
+                            .filter(StringUtils::hasText)
+                            .map(role -> new SimpleGrantedAuthority("ROLE_" + role.trim()))
+                            .toList());
+                }
+
+                // Load permission authorities from Redis cache
+                String permStr = redisUtil.get(RedisUtil.PERM_PREFIX + userId);
+                if (StringUtils.hasText(permStr)) {
+                    authorities.addAll(Stream.of(permStr.split(","))
+                            .filter(StringUtils::hasText)
+                            .map(SimpleGrantedAuthority::new)
+                            .toList());
+                }
 
                 // Store extra info in details map for SecurityUtil access
                 Map<String, Object> details = new HashMap<>();

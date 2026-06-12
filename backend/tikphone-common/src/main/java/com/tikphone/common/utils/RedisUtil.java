@@ -34,6 +34,9 @@ public class RedisUtil {
     public static final String TT_CLICK_COUNTER_PREFIX = "tikphone:tt:clickcnt:";
     public static final String TT_TOKEN_LOCK_PREFIX = "tikphone:tt:tlock:";
 
+    // ====== Business sequence generator ======
+    public static final String SEQ_PREFIX = "tikphone:seq:";
+
     public void set(String key, String value, long timeout, TimeUnit unit) {
         redisTemplate.opsForValue().set(key, value, timeout, unit);
     }

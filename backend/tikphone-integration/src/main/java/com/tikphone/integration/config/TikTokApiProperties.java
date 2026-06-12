@@ -49,6 +49,12 @@ public class TikTokApiProperties {
     private long tokenCheckIntervalHours = 20;
 
     /**
+     * Interval in milliseconds for the token refresh check job (used by @Scheduled fixedRateString).
+     * Defaults to 72000000ms (20 hours).
+     */
+    private long tokenCheckIntervalMs = 72000000L;
+
+    /**
      * Default fallback WhatsApp URL when no configured link is available
      */
     private String defaultWhatsappUrl = "https://wa.me/2348000000000";

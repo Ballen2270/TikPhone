@@ -19,5 +19,9 @@
             <groupId>com.tikphone</groupId>
             <artifactId>tikphone-common</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.tikphone</groupId>
+            <artifactId>tikphone-crm</artifactId>
+        </dependency>
     </dependencies>
 </project>

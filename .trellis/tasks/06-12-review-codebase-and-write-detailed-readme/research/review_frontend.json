@@ -1,0 +1,113 @@
+{
+ "findings": [
+  {
+   "title": "Session expiry is unhandled: backend emits HTTP 403 (never 401), so the interceptor's logout branch is dead and the app breaks 30 minutes after login",
+   "severity": "high",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/api/index.ts",
+   "line": 35,
+   "description": "The axios error interceptor only clears tokens and redirects to /login on HTTP 401. But the backend SecurityConfig (backend/tikphone-app/src/main/java/com/tikphone/config/SecurityConfig.java) configures no AuthenticationEntryPoint, no httpBasic and no formLogin, so Spring Security 6 falls back to Http403ForbiddenEntryPoint: every request with an expired/invalid/missing JWT returns HTTP 403, not 401. The access token lives 30 minutes (AuthService: redisUtil.storeToken(accessToken, ..., 30); expiresIn(30*60L)) and the frontend never refreshes it. Result: 30 minutes after login, every API call hits the 403 branch and shows the misleading toast '没有权限执行此操作' (permission denied); the stale token is never removed from localStorage, the router guard (which only checks token presence) keeps letting the user into pages whose every request fails, and there is no redirect to /login. The 401 branch is effectively unreachable dead code, and expired-session vs genuine permission-denied are indistinguishable. Core session lifecycle is broken for every user, every session.",
+   "evidence": "frontend/src/api/index.ts:35-44: `if (error.response?.status === 401) { localStorage.removeItem('access_token') ... router.push('/login') ... } else if (error.response?.status === 403) { ElMessage.error('没有权限执行此操作') }` — while SecurityConfig has only `.authorizeHttpRequests(...).anyRequest().authenticated()` + `.addFilterBefore(jwtAuthenticationFilter, ...)` with no `.exceptionHandling()`/entry point, and JwtAuthenticationFilter silently passes the request through on invalid token (`if (token != null && jwtUtil.validateToken(token)) {...} filterChain.doFilter(request, response)`), yielding Spring's default 403.",
+   "suggestion": "Treat 403-with-stale-token as session expiry on the frontend (or fix the backend to return 401 via a custom AuthenticationEntryPoint writing R.fail(ErrorCode.UNAUTHORIZED)). On session expiry: clear the pinia auth store, clear all auth localStorage keys, redirect once to /login?redirect=<route>, and deduplicate the toast."
+  },
+  {
+   "title": "Router guard permission check is a no-op: every branch falls through to next()",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/router/index.ts",
+   "line": 98,
+   "description": "The beforeEach guard pretends to enforce route meta.permission, but when the user LACKS the permission the code falls through to the unconditional next() on line 106, so navigation is always allowed. Every route's `meta.permission` ('dashboard:view', 'system:manage', etc.) is decoration. Additionally the 'boss' shortcut is implemented as `permissions.includes('dashboard:view')`, which is not a boss check (any user granted dashboard:view passes every permission gate — also moot given the fall-through). AppSidebar.vue (lines 37-49) likewise renders all 11 nav modules with no permission filtering, and the store's hasPermission()/isBoss helpers (stores/auth.ts:59-61) are never used by any component. Data itself is protected by backend @PreAuthorize (each controller method returns 403), so this is not exploitable for data exfiltration, but route-level authorization — clearly intended — is entirely broken: a SALES user can open 老板看板 and 系统管理 and just sees failing requests / misleading 403 toasts.",
+   "evidence": "router/index.ts:98-106: `if (to.meta.permission) { const permissions = JSON.parse(localStorage.getItem('permissions') || '[]'); if (permissions.includes(to.meta.permission as string) || permissions.includes('dashboard:view')) { return next() } } next()` — the failure path reaches the final `next()`.",
+   "suggestion": "Add an else branch: when meta.permission is set and not satisfied, `return next('/customers')` (or a 403 page). Use roleCodes BOSS (from the auth store / persisted user) for the boss bypass instead of 'dashboard:view'. Filter AppSidebar navItems through authStore.hasPermission()."
+  },
+  {
+   "title": "Token refresh flow is dead code: refreshToken() is never called and could not work anyway",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/api/auth.ts",
+   "line": 16,
+   "description": "api/auth.ts exports refreshToken(), and login() persists refresh_token to localStorage (stores/auth.ts:23), but no code anywhere imports or calls refreshToken (verified by grep across src, excluding tests). There is no axios retry-on-expiry logic. Worse, the function as written cannot work: it POSTs /auth/refresh with no body, and the request interceptor attaches the (expired) ACCESS token; the backend AuthController.refresh() derives the user from the current authenticated context (`authService.refresh(getCurrentUserId())`) and never validates the refresh token, so refreshing after access-token expiry is impossible by design. The stored refresh_token is write-only data. Combined with finding #1, sessions hard-expire at 30 minutes.",
+   "evidence": "api/auth.ts:16-18: `export function refreshToken(): Promise<LoginVO> { return request.post('/auth/refresh') }` — zero call sites; backend AuthController: `@PostMapping(\"/refresh\") public R<LoginVO> refresh() { return R.ok(authService.refresh(getCurrentUserId())); }`.",
+   "suggestion": "Implement a 401/expiry response interceptor that sends the stored refresh_token (backend must accept it as a credential), queues concurrent requests during refresh, and retries; or delete the refresh plumbing (function, localStorage key, store ref) entirely."
+  },
+  {
+   "title": "Forced-logout path (401 interceptor) leaves stale pinia auth state, leaves 'permissions' in localStorage, and spams one toast + one redirect per concurrent failed request",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/api/index.ts",
+   "line": 36,
+   "description": "The interceptor's logout path duplicates a subset of authStore.clearAuth() instead of calling it: it removes access_token/refresh_token but (a) never removes the 'permissions' key that clearAuth() (stores/auth.ts:56) removes, and (b) never resets the pinia store — token/user/permissions refs stay populated and isLoggedIn stays true after landing on /login, so any component reading authStore renders stale identity, and MainLayout's `if (authStore.isLoggedIn && !authStore.user)` re-fetch logic misbehaves. Also, ElMessage.error and router.push run once per failed response with no dedup/once-flag: DashboardView.loadData fires 5 parallel requests (Promise.all of summary/trends/ranking/source/funnel), so one expired session produces 5 identical toasts and 5 router.push('/login') calls. The redirect also drops the intended destination (no ?redirect= param). Related: MainLayout.vue:17-21 calls fetchCurrentUser whose catch does clearAuth() but never redirects, stranding the user on a protected page with empty auth.",
+   "evidence": "api/index.ts:35-39: `if (error.response?.status === 401) { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); router.push('/login'); ElMessage.error('登录已过期，请重新登录') }` vs stores/auth.ts:49-57 clearAuth() which also does `user.value = null; permissions.value = []; localStorage.removeItem('permissions')`.",
+   "suggestion": "In the interceptor call useAuthStore().clearAuth() (import the store lazily to avoid init-order issues), guard with a module-level 'redirecting' flag to emit a single toast/redirect, and push `/login?redirect=${router.currentRoute.value.fullPath}`."
+  },
+  {
+   "title": "Customer search fires an un-debounced request per keystroke with no cancellation or sequencing — stale responses can overwrite newer results",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/customer/CustomerView.vue",
+   "line": 19,
+   "description": "The search box binds `@input=\"handleSearch\"`, and handleSearch (lines 263-267) calls customerStore.fetchList() on every keystroke. fetchList (stores/customer.ts:27-46) has no AbortController, no request-sequence/latest-wins guard, and the loading flag does not prevent overlapping calls. Typing '张三' issues 2+ concurrent GET /customers requests; if an earlier (broader, slower) query resolves after the later one, `list.value = result.records; total.value = result.total` overwrites the correct result with stale data, and the rendered list no longer matches the keyword/filters/pagination shown. Same hazard applies when rapidly clicking status tabs (filterByStatus also fires fetchList). Grep confirms no debounce/AbortController/CancelToken anywhere in src.",
+   "evidence": "CustomerView.vue:19 `@input=\"handleSearch\"`; stores/customer.ts:40-42: `const result = await getCustomers(params); list.value = result.records; total.value = result.total` — no staleness check.",
+   "suggestion": "Debounce the input (~300ms) and add a monotonic request id or AbortController in fetchList: capture `const seq = ++latestSeq` before the await and only assign state when `seq === latestSeq`."
+  },
+  {
+   "title": "Follow-up datetime is sent as a UTC ISO string but stored as naive LocalDateTime in Africa/Lagos — reminder times shift by the operator's UTC offset",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/customer/CustomerView.vue",
+   "line": 191,
+   "description": "`<el-date-picker v-model=\"followUp.nextFollowUpTime\" type=\"datetime\" />` has no value-format, so Element Plus emits a JS Date; axios JSON-serializes it via toISOString() to e.g. '2026-06-12T07:30:00.000Z'. The backend field FollowUpRecord.nextFollowUpTime is LocalDateTime; Jackson's default lenient LocalDateTimeDeserializer strips the trailing 'Z' and parses the UTC wall time as local time, while the app runs in Africa/Lagos (UTC+1, application.yml `time-zone: Africa/Lagos`). A user in Lagos picking 08:30 stores 07:30; an operator in UTC+8 would store times 8 hours early. Since nextFollowUpTime drives the follow-up reminder engine, reminders fire at the wrong time — silent data corruption. The state is also typed dishonestly: `nextFollowUpTime: null as string | null` (line 234) actually holds a Date, hiding the mismatch from TypeScript.",
+   "evidence": "CustomerView.vue:191: `<el-date-picker v-model=\"followUp.nextFollowUpTime\" type=\"datetime\" placeholder=\"选择时间\" />` and line 234: `nextFollowUpTime: null as string | null`; backend FollowUpRecord.java:21 `private LocalDateTime nextFollowUpTime;`, application.yml `jackson: time-zone: Africa/Lagos`.",
+   "suggestion": "Add `value-format=\"YYYY-MM-DD HH:mm:ss\"` to el-date-picker so the picker emits a local-time string matching the backend's expected format, and keep the field typed string | null."
+  },
+  {
+   "title": "Boss dashboard KPI '今日到店' displays the appointment count (same field as '今日预约到店')",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/dashboard/DashboardView.vue",
+   "line": 88,
+   "description": "kpiCards[4] ('今日预约到店') and kpiCards[5] ('今日到店') are both assigned `summary.appointmentCustomers`, so the dashboard always reports visits == appointments — wrong business data on the primary management screen. The backend /dashboard/summary indeed exposes no separate visited metric (DashboardController puts newCustomers, contactedCustomers, uncontactedCustomers, followUpCustomers, appointmentCustomers, closedOrders, salesAmount), so this is a silent contract gap papered over by duplicating a field. Related quality issue in the same function: the entire loadData() catch block is `catch (e) { // Data not available yet (backend not running) }` (lines 100-102), so any real failure renders zeros with no error indication.",
+   "evidence": "DashboardView.vue:87-88: `kpiCards.value[4].value = summary.appointmentCustomers || 0\\nkpiCards.value[5].value = summary.appointmentCustomers || 0`.",
+   "suggestion": "Add a visitedCustomers metric to the backend summary (customerStatus >= 7 with lastContactTime today) and bind kpiCards[5] to it; surface load errors (el-empty/error state) instead of swallowing them."
+  },
+  {
+   "title": "Customer detail actions (编辑 / 变更状态 / 变更等级 / 分配销售) are rendered but are empty TODO no-ops",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/customer/CustomerView.vue",
+   "line": 315,
+   "description": "The detail header (lines 86-97) renders an Edit button and a dropdown with status/level/assign commands, but handleEdit() is `// TODO: open edit dialog` and handleAction() has empty branches for all three commands. Clicking these core CRM actions silently does nothing — no toast, no dialog. The fully implemented store actions changeStatus/changeLevel/assign/saveNeeds/remove and their API functions (stores/customer.ts:64-92) are unreachable from the UI, meaning customers can never progress through the 10-stage sales funnel (CustomerStatus 1-10) from this screen, the only implemented business view.",
+   "evidence": "CustomerView.vue:315-327: `function handleEdit(): void { // TODO: open edit dialog }` and `function handleAction(command: string): void { if (command === 'status') { // TODO: status change dialog } else if (command === 'level') { ... } else if (command === 'assign') { ... } }`.",
+   "suggestion": "Implement the dialogs wired to customerStore.update/changeStatus/changeLevel/assign, or hide the buttons until implemented so users are not presented with dead controls."
+  },
+  {
+   "title": "handleAddCustomer has no catch — API failure escapes as an unhandled rejection; add-customer form has no real validation rules",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/customer/CustomerView.vue",
+   "line": 287,
+   "description": "handleAddCustomer awaits customerStore.create() inside try/finally with no catch, so when the backend rejects (e.g. ErrorCode 2002 duplicate phone), the rejection propagates out of the event handler as an unhandled promise rejection (interceptor toast still shows, dialog correctly stays open, but the error is unhandled). The form itself relies on bare `required` attributes on el-form-item (visual asterisk only — no :rules, no validate() call), with only a manual truthiness check for name/phone; phone format ('+234...') is never validated client-side.",
+   "evidence": "CustomerView.vue:286-294: `saving.value = true; try { await customerStore.create(newCustomer.value); ... } finally { saving.value = false }` — no catch; lines 143/146: `<el-form-item label=\"客户姓名\" required>` with no rules prop on the el-form.",
+   "suggestion": "Add a catch (no-op is fine since the interceptor toasts), and define :rules with a phone pattern + formRef.validate() like LoginView does."
+  },
+  {
+   "title": "Dead code and unused config: pool/needs APIs never used, unused import in customer store, VITE_API_BASE_URL declared but ignored, no 404 catch-all route",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/api/customer.ts",
+   "line": 36,
+   "description": "Verified-by-grep dead surface: (1) api/customer.ts getCustomerPool (line 36) and reclaimCustomer (line 40) are imported nowhere — the customer-pool feature (backend /customers/pool, /customers/{id}/reclaim) has no UI; (2) stores/customer.ts:7 imports getCustomerNeeds but never uses it (compiles only because tsconfig sets \"noUnusedLocals\": false); (3) env.d.ts:10 declares `readonly VITE_API_BASE_URL: string` but api/index.ts:6 hardcodes `baseURL: '/api/v1'` — no .env files exist and the prod build therefore requires a same-origin reverse proxy for /api/v1 with no override mechanism; (4) router has no catch-all `/:pathMatch(.*)*` route, so any mistyped URL renders a blank router-view in prod; (5) CustomerView statusTabs labels diverge from the canonical CustomerStatusLabel map (tab status 2 = '初步沟通' vs '已联系', status 4 = '报价中' vs '已报价' in types/index.ts:40-41), so tab names and the StatusTag chips on the same screen disagree.",
+   "evidence": "grep across src (excluding tests) shows zero call sites for getCustomerPool/reclaimCustomer/refreshToken; stores/customer.ts:4-8 imports `getCustomerNeeds` unused; api/index.ts:6 `baseURL: '/api/v1'` vs env.d.ts:10 `readonly VITE_API_BASE_URL: string`.",
+   "suggestion": "Delete or wire up the pool APIs, drop the unused import, use `import.meta.env.VITE_API_BASE_URL ?? '/api/v1'` for baseURL, add a 404 catch-all route, and source tab labels from CustomerStatusLabel."
+  },
+  {
+   "title": "JWT + refresh token + permissions persisted in localStorage; guard JSON.parse of permissions is unguarded",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/stores/auth.ts",
+   "line": 22,
+   "description": "access_token, refresh_token (7-day validity per backend) and the permission list live in localStorage, exfiltratable by any XSS and writable by the user (permissions tampering is currently harmless only because the router guard is a no-op — see the guard finding). Additionally router/index.ts:99 does `JSON.parse(localStorage.getItem('permissions') || '[]')` with no try/catch inside beforeEach: a corrupted/legacy value makes the guard throw, vue-router aborts the navigation, and the app appears frozen on every route change until storage is cleared manually.",
+   "evidence": "stores/auth.ts:22-24: `localStorage.setItem('access_token', result.accessToken); localStorage.setItem('refresh_token', result.refreshToken); localStorage.setItem('permissions', JSON.stringify(permissions.value))`; router/index.ts:99: `const permissions = JSON.parse(localStorage.getItem('permissions') || '[]')`.",
+   "suggestion": "Wrap the parse in try/catch (fallback []), and consider keeping permissions only in pinia (re-fetched via /auth/current-user) rather than persisting; longer term move the refresh token to an httpOnly cookie."
+  },
+  {
+   "title": "Logout error path skips the /login redirect, stranding a logged-out user on a protected page",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/components/layout/AppSidebar.vue",
+   "line": 59,
+   "description": "authStore.doLogout() is `try { await logoutApi() } finally { clearAuth() }` (stores/auth.ts:41-47) — no catch, so if POST /auth/logout fails (backend down, network error), clearAuth() runs and the rejection propagates into handleLogout's single catch, which is written to absorb the ElMessageBox cancel; the `router.push('/login')` on line 67 is skipped. The user ends up on a protected view with empty credentials, and every subsequent API call fails with 403 toasts until they navigate.",
+   "evidence": "AppSidebar.vue:59-71: `try { await ElMessageBox.confirm(...); await authStore.doLogout(); router.push('/login') } catch { // Cancelled }` — one catch conflates dialog-cancel with logout failure.",
+   "suggestion": "Catch inside doLogout (clearAuth in finally already runs; swallow API errors there), or in handleLogout separate the confirm (`.catch(() => null)` and early-return) from the logout call so router.push always executes after clearAuth."
+  }
+ ],
+ "coverageNotes": "Read 100% of frontend/src application code (all 4 api modules, both pinia stores, router, main.ts, App.vue, all 12 views — 9 are 14-line '模块开发中' placeholders — all 3 components, types/index.ts, env.d.ts, global.scss top, tsconfig, vite.config.ts, vitest.config.ts, index.html, package.json). Backend was read only as needed to verify contracts: R/ErrorCode/PageResult, GlobalExceptionHandler, SecurityConfig, JwtAuthenticationFilter, AuthService, AuthController, CustomerController/CustomerService (need population), FollowUpController/FollowUpRecord, DashboardController, application.yml. NOT inspected: the frontend test suite contents beyond guards.test.ts header (tests not executed), generated auto-imports.d.ts/components.d.ts, full global.scss, node_modules/dist, backend service internals beyond the cited methods, and no runtime verification in a browser — the Spring Security default-403 behavior and Jackson lenient 'Z'-stripping LocalDateTime parsing are asserted from framework defaults (no entry point configured; default LocalDateTimeDeserializer), not from a live request."
+}

@@ -1,6 +1,8 @@
 package com.tikphone.crm.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.tikphone.common.base.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -23,8 +25,10 @@ public class Customer extends BaseEntity {
     private String sourceAccount;
     private String sourceVideo;
 
-    // Assignment
+    // Assignment - updateStrategy ALWAYS so null values are persisted in updateById
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long assignedUserId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime assignedTime;
     private Long orgId;
 
@@ -44,6 +48,7 @@ public class Customer extends BaseEntity {
 
     // Customer pool
     private Integer isInPool;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime poolEnterTime;
     private Integer reclaimCount;
 

@@ -58,13 +58,21 @@ public class PhoneStockService extends ServiceImpl<PhoneStockMapper, PhoneStock>
     }
 
     public R<Map<String, Object>> getStats(Long orgId) {
-        LambdaQueryWrapper<PhoneStock> base = new LambdaQueryWrapper<PhoneStock>()
+        long total = this.count(new LambdaQueryWrapper<PhoneStock>()
                 .eq(PhoneStock::getIsDeleted, 0)
-                .eq(orgId != null, PhoneStock::getOrgId, orgId);
-        long total = this.count(base);
-        long inStock = this.count(base.eq(PhoneStock::getStatus, 1));
-        long reserved = this.count(base.eq(PhoneStock::getStatus, 2));
-        long sold = this.count(base.eq(PhoneStock::getStatus, 3));
+                .eq(orgId != null, PhoneStock::getOrgId, orgId));
+        long inStock = this.count(new LambdaQueryWrapper<PhoneStock>()
+                .eq(PhoneStock::getIsDeleted, 0)
+                .eq(orgId != null, PhoneStock::getOrgId, orgId)
+                .eq(PhoneStock::getStatus, 1));
+        long reserved = this.count(new LambdaQueryWrapper<PhoneStock>()
+                .eq(PhoneStock::getIsDeleted, 0)
+                .eq(orgId != null, PhoneStock::getOrgId, orgId)
+                .eq(PhoneStock::getStatus, 2));
+        long sold = this.count(new LambdaQueryWrapper<PhoneStock>()
+                .eq(PhoneStock::getIsDeleted, 0)
+                .eq(orgId != null, PhoneStock::getOrgId, orgId)
+                .eq(PhoneStock::getStatus, 3));
         return R.ok(Map.of("total", total, "inStock", inStock, "reserved", reserved, "sold", sold));
     }
 }

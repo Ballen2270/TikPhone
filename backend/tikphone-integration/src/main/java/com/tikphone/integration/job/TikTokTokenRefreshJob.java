@@ -31,7 +31,7 @@ public class TikTokTokenRefreshJob {
     private final TikTokTokenProvider tokenProvider;
     private final TikTokApiProperties properties;
 
-    @Scheduled(fixedRateString = "${tikphone.tiktok.token-check-interval-hours:20}000")
+    @Scheduled(fixedRateString = "${tikphone.tiktok.token-check-interval-ms:72000000}")
     @SchedulerLock(name = "tiktokTokenRefresh", lockAtMostFor = "10m")
     public void refreshExpiringTokens() {
         log.info("TikTokTokenRefreshJob started");

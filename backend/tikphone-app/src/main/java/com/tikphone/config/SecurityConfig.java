@@ -1,5 +1,6 @@
 package com.tikphone.config;
 
+import com.tikphone.security.JwtAuthenticationEntryPoint;
 import com.tikphone.security.JwtAuthenticationFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
@@ -25,19 +26,19 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .exceptionHandling(ex -> ex.authenticationEntryPoint(jwtAuthenticationEntryPoint))
             .authorizeHttpRequests(auth -> auth
-                // Public endpoints
+                // Public endpoints - only login and refresh are unauthenticated
                 .requestMatchers("/api/v1/auth/login", "/api/v1/auth/refresh").permitAll()
                 // Swagger / Knife4j
                 .requestMatchers("/doc.html", "/webjars/**", "/v3/api-docs/**", "/swagger-resources/**").permitAll()
-                // Flyway repair (dev only)
-                .requestMatchers("/api/v1/auth/**").permitAll()
                 // TikTok short link redirect (public, no JWT required)
                 .requestMatchers("/t/**").permitAll()
                 // TikTok OAuth callback (public)

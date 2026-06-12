@@ -6,6 +6,7 @@ import com.tikphone.common.result.R;
 import com.tikphone.common.utils.SecurityUtil;
 import com.tikphone.crm.entity.Customer;
 import com.tikphone.crm.entity.CustomerNeed;
+import com.tikphone.crm.mapper.CustomerNeedMapper;
 import com.tikphone.crm.service.CustomerService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 public class CustomerController extends BaseController {
 
     private final CustomerService customerService;
+    private final CustomerNeedMapper needMapper;
 
     @Operation(summary = "List customers (paginated with filters)")
     @GetMapping
@@ -34,14 +36,17 @@ public class CustomerController extends BaseController {
             @RequestParam(required = false) String sourcePlatform,
             @RequestParam(required = false) Long orgId,
             @RequestParam(required = false) Boolean inPool) {
-        return customerService.listCustomers(page, size, keyword, status, level, assignedUserId, sourcePlatform, orgId, inPool);
+        // Enforce org isolation: non-boss users can only see their own org's customers
+        Long effectiveOrgId = SecurityUtil.isBoss() ? orgId : getCurrentOrgId();
+        return customerService.listCustomers(page, size, keyword, status, level, assignedUserId, sourcePlatform, effectiveOrgId, inPool);
     }
 
     @Operation(summary = "Get customer detail")
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('crm:customer:view')")
     public R<Customer> getDetail(@PathVariable Long id) {
-        return customerService.getDetail(id);
+        Long currentOrgId = getCurrentOrgId();
+        return customerService.getDetail(id, currentOrgId);
     }
 
     @Operation(summary = "Create customer")
@@ -63,11 +68,8 @@ public class CustomerController extends BaseController {
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAuthority('crm:customer:delete')")
     public R<Void> delete(@PathVariable Long id) {
-        Customer c = customerService.getById(id);
-        if (c != null) {
-            c.setIsDeleted(1);
-            customerService.updateById(c);
-        }
+        // Use removeById which respects @TableLogic for logical delete
+        customerService.removeById(id);
         return R.ok();
     }
 
@@ -122,9 +124,6 @@ public class CustomerController extends BaseController {
     @GetMapping("/{id}/needs")
     @PreAuthorize("hasAuthority('crm:customer:view')")
     public R<CustomerNeed> getNeeds(@PathVariable Long id) {
-        com.tikphone.crm.mapper.CustomerNeedMapper needMapper =
-                org.springframework.context.ApplicationContextProvider
-                        .getBean(com.tikphone.crm.mapper.CustomerNeedMapper.class);
         CustomerNeed need = needMapper.selectOne(
                 new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<CustomerNeed>()
                         .eq(CustomerNeed::getCustomerId, id));

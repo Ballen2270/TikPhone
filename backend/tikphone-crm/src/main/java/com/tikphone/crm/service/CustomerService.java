@@ -8,6 +8,8 @@ import com.tikphone.common.exception.BizException;
 import com.tikphone.common.result.ErrorCode;
 import com.tikphone.common.result.PageResult;
 import com.tikphone.common.result.R;
+import com.tikphone.common.utils.RedisUtil;
+import com.tikphone.common.utils.SecurityUtil;
 import com.tikphone.crm.entity.Customer;
 import com.tikphone.crm.entity.CustomerAssignmentLog;
 import com.tikphone.crm.entity.CustomerNeed;
@@ -20,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Customer management service - CRUD, status transitions, pool, assignment
@@ -31,7 +33,7 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
 
     private final CustomerNeedMapper needMapper;
     private final CustomerAssignmentLogMapper assignmentLogMapper;
-    private final AtomicInteger customerNoSeq = new AtomicInteger(0);
+    private final RedisUtil redisUtil;
 
     /**
      * Paginated customer list with filters
@@ -66,11 +68,16 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
     }
 
     /**
-     * Get customer detail with needs
+     * Get customer detail with needs (enforces org isolation for non-boss users)
      */
-    public R<Customer> getDetail(Long id) {
+    public R<Customer> getDetail(Long id, Long currentOrgId) {
         Customer customer = this.getById(id);
         if (customer == null || customer.getIsDeleted() == 1) {
+            throw new BizException(ErrorCode.CUSTOMER_NOT_FOUND);
+        }
+        // Org isolation: if currentOrgId is provided, verify the customer belongs to the same org
+        if (currentOrgId != null && !currentOrgId.equals(customer.getOrgId())
+                && !SecurityUtil.isBoss()) {
             throw new BizException(ErrorCode.CUSTOMER_NOT_FOUND);
         }
         CustomerNeed need = needMapper.selectOne(
@@ -155,7 +162,9 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
     }
 
     /**
-     * Assign customer to a sales user
+     * Assign customer to a sales user.
+     * Uses set + updateById. Fields with @TableField(updateStrategy = ALWAYS)
+     * will correctly persist null values (e.g. poolEnterTime = null).
      */
     @Transactional
     public R<Void> assignCustomer(Long id, Long toUserId, String reason) {
@@ -184,7 +193,9 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
     }
 
     /**
-     * Reclaim customer to public pool
+     * Reclaim customer to public pool.
+     * Uses set + updateById. Fields with @TableField(updateStrategy = ALWAYS)
+     * will correctly persist null values (e.g. assignedUserId = null, assignedTime = null).
      */
     @Transactional
     public R<Void> reclaimToPool(Long id) {
@@ -214,7 +225,9 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
     }
 
     /**
-     * Claim customer from pool (by sales user)
+     * Claim customer from pool (by sales user).
+     * Uses set + updateById. Fields with @TableField(updateStrategy = ALWAYS)
+     * will correctly persist null values (e.g. poolEnterTime = null).
      */
     @Transactional
     public R<Void> claimFromPool(Long id, Long userId) {
@@ -266,11 +279,13 @@ public class CustomerService extends ServiceImpl<CustomerMapper, Customer> {
     }
 
     /**
-     * Generate unique customer number: CUS-YYYYMMDD-NNN
+     * Generate unique customer number using Redis INCR for restart safety.
+     * Format: CUS-YYYYMMDD-NNN
      */
     private String generateCustomerNo() {
         String datePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        int seq = customerNoSeq.incrementAndGet();
+        String key = RedisUtil.SEQ_PREFIX + "customer:" + datePart;
+        Long seq = redisUtil.incrementWithTtl(key, 2, TimeUnit.DAYS);
         return String.format("CUS-%s-%03d", datePart, seq);
     }
 }

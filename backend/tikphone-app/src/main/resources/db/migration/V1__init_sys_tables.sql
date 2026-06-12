@@ -2,8 +2,7 @@
 -- V1: System tables (org, user, role, menu, dict, logs)
 -- =====================================================
 
-CREATE DATABASE IF NOT EXISTS tikphone DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE tikphone;
+-- Database is selected via JDBC URL; no CREATE DATABASE / USE needed
 
 -- Organization / Store
 CREATE TABLE sys_org (

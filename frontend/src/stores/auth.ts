@@ -5,7 +5,7 @@ import type { CurrentUserVO, LoginVO } from '@/types'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string>(localStorage.getItem('access_token') || '')
-  const refreshToken = ref<string>(localStorage.getItem('refresh_token') || '')
+  const refreshTokenVal = ref<string>(localStorage.getItem('refresh_token') || '')
   const user = ref<CurrentUserVO | null>(null)
   const permissions = ref<string[]>([])
 
@@ -15,7 +15,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function login(username: string, password: string): Promise<LoginVO> {
     const result = await loginApi(username, password)
     token.value = result.accessToken
-    refreshToken.value = result.refreshToken
+    refreshTokenVal.value = result.refreshToken
     user.value = result.user
     permissions.value = result.user.permissions || []
 
@@ -48,7 +48,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearAuth(): void {
     token.value = ''
-    refreshToken.value = ''
+    refreshTokenVal.value = ''
     user.value = null
     permissions.value = []
     localStorage.removeItem('access_token')
@@ -61,7 +61,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   return {
-    token, refreshToken, user, permissions,
+    token, refreshTokenVal, user, permissions,
     isLoggedIn, isBoss,
     login, fetchCurrentUser, doLogout, clearAuth, hasPermission,
   }

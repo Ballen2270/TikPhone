@@ -58,7 +58,10 @@ public class FollowUpService extends ServiceImpl<FollowUpRecordMapper, FollowUpR
                 customer.setNextFollowUpTime(record.getNextFollowUpTime());
                 customer.setReminderLevel(0); // Reset reminder level
             }
-            customer.setCustomerStatus(2); // CONTACTED
+            // Only auto-advance from NEW(1) to CONTACTED(2), never regress funnel
+            if (customer.getCustomerStatus() != null && customer.getCustomerStatus() == 1) {
+                customer.setCustomerStatus(2); // CONTACTED
+            }
             customerMapper.updateById(customer);
         }
 

@@ -85,7 +85,7 @@ async function loadData() {
       kpiCards.value[2].value = summary.uncontactedCustomers || 0
       kpiCards.value[3].value = summary.followUpCustomers || 0
       kpiCards.value[4].value = summary.appointmentCustomers || 0
-      kpiCards.value[5].value = summary.appointmentCustomers || 0
+      kpiCards.value[5].value = summary.storeVisits || 0
       kpiCards.value[6].value = summary.closedOrders || 0
       kpiCards.value[7].value = '₦' + (summary.salesAmount?.toLocaleString() || 0)
     }

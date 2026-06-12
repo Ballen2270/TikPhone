@@ -7,19 +7,22 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.tikphone.common.exception.BizException;
 import com.tikphone.common.result.PageResult;
 import com.tikphone.common.result.R;
+import com.tikphone.common.utils.RedisUtil;
 import com.tikphone.sales.entity.SalesOrder;
 import com.tikphone.sales.mapper.SalesOrderMapper;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 @Service
+@RequiredArgsConstructor
 public class SalesOrderService extends ServiceImpl<SalesOrderMapper, SalesOrder> {
 
-    private final AtomicInteger seq = new AtomicInteger(0);
+    private final RedisUtil redisUtil;
 
     public R<PageResult<SalesOrder>> listOrders(int page, int size, Integer status,
                                                  Long customerId, Long salesUserId, Long orgId) {
@@ -53,8 +56,9 @@ public class SalesOrderService extends ServiceImpl<SalesOrderMapper, SalesOrder>
     }
 
     private String generateOrderNo() {
-        return String.format("ORD-%s-%03d",
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")),
-                seq.incrementAndGet());
+        String datePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String key = RedisUtil.SEQ_PREFIX + "order:" + datePart;
+        Long seq = redisUtil.incrementWithTtl(key, 2, TimeUnit.DAYS);
+        return String.format("ORD-%s-%03d", datePart, seq);
     }
 }

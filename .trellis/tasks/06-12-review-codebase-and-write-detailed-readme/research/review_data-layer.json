@@ -1,0 +1,176 @@
+{
+ "findings": [
+  {
+   "title": "V7 migration cannot apply: duplicate menu_code 'integration' violates uk_menu_code (and same-table subqueries)",
+   "severity": "high",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V7__init_tiktok_integration.sql",
+   "line": 139,
+   "description": "V6 (line 29) already inserts a sys_menu row with menu_code='integration'. V1 defines UNIQUE KEY uk_menu_code (menu_code) on sys_menu. V7 line 139 inserts another row with menu_code='integration', so on any fresh database the Flyway chain dies at V7 with MySQL error 1062 (duplicate entry), aborting application startup — the project cannot bootstrap from scratch. Additionally, V7 lines 143-158 use scalar subqueries `(SELECT id FROM sys_menu ...)` inside `INSERT INTO sys_menu ... VALUES`, which MySQL rejects with error 1093 (cannot select from the table being modified), so the script would fail even without the duplicate. Finally the grants are semantically wrong: BOSS grant `WHERE menu_code LIKE 'integration:%'` (line 162) excludes the top-level 'integration' row, and the STORE_MANAGER grant (line 166) filters on menu codes 'integration:tiktok:view'/'integration:analytics:view' which do not exist as menu_code values (they are permission strings; the codes are 'integration:tiktok'/'integration:analytics'), so store managers would never receive the analytics/tiktok view permissions.",
+   "evidence": "V6:29 `('Integration', 'integration', 1, 0, NULL, 'Connection', NULL, 5),` vs V7:139 `INSERT INTO sys_menu (menu_name, menu_code, ...) VALUES ('Integration', 'integration', 1, 0, '/integration', 'Connection', NULL, 5);` with V1 `UNIQUE KEY uk_menu_code (menu_code)`. V7:143 `('TikTok Management', 'integration:tiktok', 2, (SELECT id FROM sys_menu WHERE menu_code='integration' AND is_deleted=0 LIMIT 1), ...)`. V7:166 `WHERE menu_code IN ('integration:tiktok', 'integration:tiktok:view', 'integration:analytics', 'integration:analytics:view')`",
+   "suggestion": "In V7 (or a new V8 since V7 may be applied somewhere): drop the duplicate top-level insert and reuse the V6 'integration' row (update its path to '/integration'); replace same-table scalar subqueries with `(SELECT id FROM (SELECT id FROM sys_menu WHERE menu_code=...) t)` or use session variables; fix the STORE_MANAGER grant to use real menu codes; include the parent 'integration' row in the BOSS grant."
+  },
+  {
+   "title": "Already-applied migrations V1 and V6 modified in working tree — Flyway checksum mismatch on every existing database",
+   "severity": "medium",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V6__init_seed_data.sql",
+   "line": 13,
+   "description": "git diff shows V1 (removed `CREATE DATABASE IF NOT EXISTS tikphone ... USE tikphone;`) and V6 (admin BCrypt hash replaced) are edited in place. Both are versioned migrations committed in 711fb16 and already applied to any dev/test/prod database (application.yml has flyway.enabled=true with default validate-on-migrate). On next startup against any DB that ran the old files, Flyway fails with 'Migration checksum mismatch for migration version 1/6' and the app refuses to boot. Note the edits themselves are fixes: I verified with bcrypt that the OLD committed hash `$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iAt6Z5EHsM8lE9lBOsl7iKTVKIUi` matches password \"123456\", NOT the documented 'admin123', while the NEW hash `$2a$10$Ym4dnHLQ7ERGDADLdZEGLe8hameTZJ6Gl3s9rUviKYw3P7wxX4U2q` matches 'admin123'. So databases seeded by the old V6 still contain an admin account whose real password is the trivially guessable '123456' — the in-place edit does not fix already-seeded rows.",
+   "evidence": "git diff: `-('admin', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iAt6Z5EHsM8lE9lBOsl7iKTVKIUi', ...)` -> `+('admin', '$2a$10$Ym4dnHLQ7ERGDADLdZEGLe8hameTZJ6Gl3s9rUviKYw3P7wxX4U2q', ...)`; bcrypt check: 123456->old:True, admin123->new:True. V1 diff removes `CREATE DATABASE IF NOT EXISTS tikphone ...; USE tikphone;`",
+   "suggestion": "Revert V1/V6 to their committed content and ship the fixes as a new versioned migration (e.g. V8 `UPDATE sys_user SET password='$2a$10$Ym4...' WHERE username='admin' AND password='$2a$10$N.z...';`). If in-place edits must stay (pre-release), document that every existing DB needs `flyway repair` or a drop/recreate."
+  },
+  {
+   "title": "V6 menu seed parent_id values point at the wrong rows (self-referencing/corrupt menu tree)",
+   "severity": "medium",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V6__init_seed_data.sql",
+   "line": 33,
+   "description": "The single multi-row INSERT into the freshly created sys_menu assigns AUTO_INCREMENT ids 1-24 in row order (Dashboard=1, CRM=2, Sales=3, Inventory=4, Integration=5, System=6, Customer Management=7, ...). But the hardcoded parent_id values assume different ids: CRM sub-menus use parent_id=7 so 'Customer Management' (id 7) becomes its own parent and 'Follow-up/Quotation/Appointment' are parented under 'Customer Management'; CRM buttons use parent_id=13 so 'Delete Customer' (id 13) is its own parent; 'Sales Orders'/'Installment Management' (parent_id=8) hang under 'Follow-up Records'; inventory menus (parent_id=9) under 'Quotation Management'; system menus (parent_id=11) under the 'Add Customer' button. The actual top-level directories CRM(2)/Sales(3)/Inventory(4)/System(6) have zero children. Today the impact is masked because the backend only emits a flat permission list (AuthService.buildCurrentUser) and the frontend router is static, but the persisted menu hierarchy — the data any future menu-tree/role-editing UI will read — is corrupt.",
+   "evidence": "V6:24-29 inserts 6 top-level rows (ids 1-6), then line 33 `('Customer Management', 'crm:customer', 2, 7, '/customers', ...)` — row 7 of the same INSERT gets id=7 and parent_id=7 (itself); `('Organization', 'system:org', 2, 11, ...)` parents under id 11 = 'Add Customer' button.",
+   "suggestion": "Re-seed parent_id using subquery-on-derived-table lookups by menu_code (or split inserts and use LAST_INSERT_ID()), via a corrective migration that UPDATEs the wrong parent_id values."
+  },
+  {
+   "title": "In-memory AtomicInteger document-number generators collide with DB unique keys after restart / across instances",
+   "severity": "high",
+   "file": "backend/tikphone-crm/src/main/java/com/tikphone/crm/service/CustomerService.java",
+   "line": 273,
+   "description": "Seven independent code sites generate business numbers as `PREFIX-yyyyMMdd-%03d` from a non-persistent `AtomicInteger seq = new AtomicInteger(0)`: CustomerService.generateCustomerNo (CustomerService.java:34,273), SalesOrderService (SalesOrderService.java:22,58), InstallmentService (InstallmentService.java:30,113), QuotationController, AppointmentController, StockInController (StockInController.java:30,75), StockOutController. The counter resets to 0 on every JVM restart and is per-instance. All of these columns have UNIQUE keys (uk_customer_no, uk_order_no, uk_contract_no, uk_quotation_no, uk_appointment_no, uk_stock_in_no, uk_stock_out_no). Any restart on the same day (or any second app instance — the project ships ShedLock for multi-instance scheduling) makes the generator reissue CUS-20260612-001 etc., so creating a customer/order/quotation/stock record fails with DuplicateKeyException. Core create flows break under completely realistic conditions. The counter also never resets per day and overflows the %03d format after 999 (cosmetic).",
+   "evidence": "CustomerService.java:34 `private final AtomicInteger customerNoSeq = new AtomicInteger(0);` ... :273 `int seq = customerNoSeq.incrementAndGet(); return String.format(\"CUS-%s-%03d\", datePart, seq);` with V2 `UNIQUE KEY uk_customer_no (customer_no)`.",
+   "suggestion": "Generate numbers from a durable, shared source: Redis INCR on a per-day key (already have RedisUtil), a DB sequence table with SELECT ... FOR UPDATE, or fall back to MAX(no)+retry-on-duplicate. Apply the same fix to all seven sites."
+  },
+  {
+   "title": "Customer pool reclaim never clears assigned_user_id: MyBatis-Plus updateById ignores null fields",
+   "severity": "high",
+   "file": "backend/tikphone-crm/src/main/java/com/tikphone/crm/service/CustomerService.java",
+   "line": 197,
+   "description": "CustomerService.reclaimToPool (line 197-199) and CustomerPoolReclaimJob.reclaimCustomers (CustomerPoolReclaimJob.java:66-67) set `assignedUserId`/`assignedTime` to null on a loaded entity and call updateById. MyBatis-Plus' default field update strategy is NOT_NULL (no updateStrategy overrides anywhere in the project, and application.yml global-config only sets logic-delete and id-type), so null fields are excluded from the generated SET clause — assigned_user_id and assigned_time keep their old values while is_in_pool is set to 1. Result: every 'reclaimed' customer is simultaneously in the public pool AND still assigned to the previous sales rep, so filters like `listCustomers(assignedUserId=...)` still return them, the rep keeps working pool customers, and assignment data is corrupted for the whole reclaim feature (manual + hourly job). Same pattern nullifies poolEnterTime in claimFromPool (no-op, lower impact). Bonus logic bug in the job: both the '24H_NO_CONTACT' and '48H_NO_FOLLOWUP' passes filter on lastContactTime, so the 48h pass is a strict subset of the 24h pass and the second reason can never trigger.",
+   "evidence": "CustomerService.java:197-199 `customer.setAssignedUserId(null); customer.setAssignedTime(null); customer.setIsInPool(1); ... this.updateById(customer);` — MP updateById with default NOT_NULL strategy skips null fields in SET.",
+   "suggestion": "Use LambdaUpdateWrapper with explicit `.set(Customer::getAssignedUserId, null).set(Customer::getAssignedTime, null)` (or annotate the fields with @TableField(updateStrategy = FieldStrategy.IGNORED)). Fix in reclaimToPool, claimFromPool and CustomerPoolReclaimJob."
+  },
+  {
+   "title": "Soft-delete via setIsDeleted(1)+updateById is a no-op for @TableLogic field — TikTok re-authorization permanently fails with duplicate key",
+   "severity": "high",
+   "file": "backend/tikphone-integration/src/main/java/com/tikphone/integration/tiktok/auth/service/TikTokAuthService.java",
+   "line": 306,
+   "description": "BaseEntity.isDeleted is annotated @TableLogic, so MyBatis-Plus excludes that column from the SET clause of updateById (it is only used in WHERE). TikTokAuthService.saveAdAccounts (lines 304-308) tries to soft-delete existing tiktok_ad_account rows with `account.setIsDeleted(1); adAccountMapper.updateById(account);` — this updates nothing, the rows stay active. The subsequent re-insert of the same advertiser IDs then violates `UNIQUE KEY uk_auth_advertiser (auth_config_id, advertiser_id)` (V7), throwing DuplicateKeyException inside the @Transactional handleCallback, rolling back the freshly obtained access/refresh tokens. Net effect: the OAuth callback succeeds exactly once per config; every re-authorization afterwards fails and loses the new tokens. The identical no-op pattern at line 269 (`config.setIsDeleted(1); this.updateById(config);`) means TikTokAuthService.delete() never actually deletes an auth config — it silently remains in findAll().",
+   "evidence": "TikTokAuthService.java:304-308 `for (TikTokAdAccount account : existing) { account.setIsDeleted(1); adAccountMapper.updateById(account); }` then inserts same advertiserId; BaseEntity.java `@TableLogic private Integer isDeleted;`; V7 `UNIQUE KEY uk_auth_advertiser (auth_config_id, advertiser_id)`.",
+   "suggestion": "Use `adAccountMapper.deleteById(account.getId())` / `delete(wrapper)` (MP turns these into logical-delete UPDATEs) or upsert: update existing rows and only insert genuinely new advertiser IDs. Replace `setIsDeleted(1)+updateById` with `removeById(id)` in delete()."
+  },
+  {
+   "title": "PhoneStockService.getStats reuses one mutable wrapper — reserved/sold counts are always 0",
+   "severity": "medium",
+   "file": "backend/tikphone-inventory/src/main/java/com/tikphone/inventory/service/PhoneStockService.java",
+   "line": 65,
+   "description": "LambdaQueryWrapper.eq() mutates and returns the same instance. `base` accumulates conditions across the four count() calls: inStock counts status=1, reserved counts `status=1 AND status=2` (always 0), sold counts `status=1 AND status=2 AND status=3` (always 0). The inventory stats endpoint returns wrong reserved/sold numbers on every call.",
+   "evidence": "PhoneStockService.java:62-67 `LambdaQueryWrapper<PhoneStock> base = ...; long total = this.count(base); long inStock = this.count(base.eq(PhoneStock::getStatus, 1)); long reserved = this.count(base.eq(PhoneStock::getStatus, 2)); long sold = this.count(base.eq(PhoneStock::getStatus, 3));`",
+   "suggestion": "Build a fresh wrapper per count, or use a single GROUP BY status query."
+  },
+  {
+   "title": "UserService.listUsers unconditional .or() breaks the soft-delete filter and search semantics",
+   "severity": "medium",
+   "file": "backend/tikphone-system/src/main/java/com/tikphone/system/service/UserService.java",
+   "line": 40,
+   "description": "`.or()` is applied unconditionally while the surrounding likes are conditional. With keyword != null the SQL becomes `WHERE (is_deleted=0 AND real_name LIKE ?) OR (username LIKE ? AND status=? AND org_id=?)` — the second branch lacks is_deleted=0, so soft-deleted users matching the username leak into the user list, and the status/org filters stop applying to the real_name branch. With keyword == null the dangling OR attaches to the next conditional eq (e.g. `is_deleted=0 OR status=?`), again leaking deleted users whenever a status/org filter is supplied. (CustomerService.listCustomers:50-53 uses the correct pattern — ors nested inside `.and(...)`.)",
+   "evidence": "UserService.java:38-43 `.eq(SysUser::getIsDeleted, 0).like(keyword != null, SysUser::getRealName, keyword).or().like(keyword != null, SysUser::getUsername, keyword).eq(status != null, SysUser::getStatus, status)...`",
+   "suggestion": "Wrap the keyword conditions: `.and(keyword != null, w -> w.like(SysUser::getRealName, keyword).or().like(SysUser::getUsername, keyword))`."
+  },
+  {
+   "title": "Stock-in/stock-out perform multi-table writes without a transaction and without status validation",
+   "severity": "medium",
+   "file": "backend/tikphone-inventory/src/main/java/com/tikphone/inventory/controller/StockInController.java",
+   "line": 53,
+   "description": "StockInController.create inserts a phone_stock row then a stock_in_record with no @Transactional: if the second insert fails (e.g. uk_stock_in_no collision from the AtomicInteger issue, or NOT NULL violation), an orphan phone_stock row remains. There is also no IMEI pre-check (relies on uk_imei raising a raw DuplicateKeyException — and PhoneStockService.addPhone's own check ignores is_deleted, so a soft-deleted IMEI permanently blocks re-adding the device). StockOutController.create (lines 50-73) updates phone_stock status and inserts stock_out_record, also non-transactional, and never checks the current stock status — an already-sold or reserved phone can be 'sold' again (status overwritten, sold_order_id replaced), and a sale-type stock-out doesn't verify the phone wasn't reserved for a different order. No optimistic-lock retry or row locking protects two concurrent stock-outs of the same IMEI (version check only helps if both loaded the same version; the loser gets a silent 0-row update, yet its stock_out_record is still inserted).",
+   "evidence": "StockInController.java:50-72 `public R<StockInRecord> create(...) { ... phoneStockMapper.insert(stock); record.setPhoneStockId(stock.getId()); stockInMapper.insert(record); }` — no @Transactional. StockOutController.java: `if (record.getOutType() == 1) { stock.setStatus(3); stock.setSoldOrderId(record.getOrderId()); } ... phoneStockMapper.updateById(stock); ... stockOutMapper.insert(record);`",
+   "suggestion": "Move the logic into @Transactional service methods; guard transitions (only status=1/2 may be sold, only status=1 transferred); check updateById affected-rows and abort the record insert when the optimistic lock fails."
+  },
+  {
+   "title": "CustomerPoolReclaimJob @Transactional is ineffective (protected method, self-invocation)",
+   "severity": "medium",
+   "file": "backend/tikphone-app/src/main/java/com/tikphone/job/CustomerPoolReclaimJob.java",
+   "line": 54,
+   "description": "reclaimCustomers is annotated @Transactional but is protected and invoked from reclaimInactiveCustomers on `this`, bypassing the Spring proxy (proxy-mode @Transactional only intercepts external calls to public methods). The per-customer update + customer_assignment_log insert pair therefore runs without any transaction: a failure between customerMapper.updateById and assignmentLogMapper.insert leaves a reclaimed customer with no audit log row (or vice versa across the loop).",
+   "evidence": "CustomerPoolReclaimJob.java:54-55 `@Transactional protected void reclaimCustomers(...)` called from `reclaimInactiveCustomers()` in the same class via implicit this.",
+   "suggestion": "Move reclaim logic into a separate @Service (e.g. reuse CustomerService.reclaimToPool) and call it from the job, or self-inject the proxy. Make the method public."
+  },
+  {
+   "title": "createFollowUp force-resets customer_status to 2, regressing later funnel stages",
+   "severity": "medium",
+   "file": "backend/tikphone-crm/src/main/java/com/tikphone/crm/service/FollowUpService.java",
+   "line": 61,
+   "description": "Every follow-up unconditionally sets customerStatus=2 (CONTACTED). The customer table documents a 10-stage funnel (1=new ... 8=closed, 9=lost, 10=unreachable). Logging a routine follow-up for a customer at stage 4 (quoted), 6 (appointment), or 8 (closed) silently rewrites their status back to 2, corrupting funnel/dashboard statistics (DashboardController.funnel counts by exact status) and losing pipeline state.",
+   "evidence": "FollowUpService.java:55-62 `customer.setLastContactTime(LocalDateTime.now()); ... customer.setCustomerStatus(2); // CONTACTED customerMapper.updateById(customer);`",
+   "suggestion": "Only upgrade: `if (customer.getCustomerStatus() != null && customer.getCustomerStatus() < 2) customer.setCustomerStatus(2);`"
+  },
+  {
+   "title": "customer.phone has no unique constraint; uniqueness enforced only by racy check-then-insert",
+   "severity": "medium",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V2__init_crm_tables.sql",
+   "line": 52,
+   "description": "The customer table only defines `INDEX idx_customer_phone (phone)` while the business treats phone (WhatsApp number) as the customer identity. CustomerService.createCustomer does count()-then-save inside a transaction, which does not prevent two concurrent requests (e.g. simultaneous lead imports / webhook bursts) from inserting the same phone — duplicate customer records that then get assigned to different reps. customer_no, order_no, imei etc. all have unique keys; phone is the one hot identity column left unprotected.",
+   "evidence": "V2:52 `INDEX idx_customer_phone (phone),` (not UNIQUE); CustomerService.java:87-92 `long count = this.count(...eq(Customer::getPhone, customer.getPhone())...); if (count > 0) throw new BizException(ErrorCode.CUSTOMER_PHONE_EXISTS);` then save().",
+   "suggestion": "Add a unique index. To stay compatible with soft delete, use a generated/sentinel column, e.g. UNIQUE (phone, is_deleted) only works for one deletion; better: UNIQUE KEY uk_customer_phone (phone, delete_token) where delete_token=0 for live rows and id for deleted rows — or at minimum catch DuplicateKeyException after adding UNIQUE(phone) and handle deleted-row revival explicitly."
+  },
+  {
+   "title": "InstallmentService never maintains next_payment_date / remaining_amount; overdue detection is permanently wrong",
+   "severity": "medium",
+   "file": "backend/tikphone-sales/src/main/java/com/tikphone/sales/service/InstallmentService.java",
+   "line": 73,
+   "description": "installment_contract.next_payment_date and remaining_amount are NOT NULL (V4), but createContract neither computes them nor validates the client supplied them — a request missing them fails with a raw SQLException. recordPayment inserts the payment and decrements remaining_payments but never advances next_payment_date, never updates remaining_amount, and never moves status 4(Overdue)->2(Active); getOverdue() selects `status IN (2,4) AND next_payment_date < now()`, so once the first due date passes every contract is reported overdue forever regardless of on-time payments. recordPayment also trusts client-supplied amount/periodNumber (null amount NPEs at `contract.getPaidAmount().add(payment.getAmount())`; period_number NOT NULL fails at insert) and doesn't mark the matching pre-generated installment_payment schedule row as paid — it inserts a duplicate row for the same period instead.",
+   "evidence": "InstallmentService.java:73-90 `paymentMapper.insert(payment); contract.setPaidAmount(contract.getPaidAmount().add(payment.getAmount())); contract.setRemainingPayments(contract.getRemainingPayments() - 1); ... this.updateById(contract);` — no next_payment_date/remaining_amount update; V4 `next_payment_date DATETIME NOT NULL`.",
+   "suggestion": "On payment: update the existing schedule row for the period (status 1->2), recompute remaining_amount, set next_payment_date to the earliest still-pending period's due date (store due dates on the schedule rows), and revert status 4->2 when caught up. Compute remaining_amount/monthly schedule server-side in createContract."
+  },
+  {
+   "title": "TikTok app-secret AES key has no default and no binding in application.yml — encrypt path NPEs; doc points to wrong env var",
+   "severity": "medium",
+   "file": "backend/tikphone-integration/src/main/java/com/tikphone/integration/config/TikTokApiProperties.java",
+   "line": 65,
+   "description": "TikTokApiProperties.aesKey defaults to null and application.yml's tikphone.tiktok block defines no aes-key. TikTokAuthService.encryptSecret/decryptSecret call `properties.getAesKey().getBytes()` — creating or using any TikTok auth config throws NullPointerException out of the box. The Javadoc says the key is 'loaded from environment variable TIKPHONE_AES_KEY', but relaxed binding for property tikphone.tiktok.aes-key requires TIKPHONE_TIKTOK_AESKEY (or TIKPHONE_TIKTOK_AES_KEY), so following the documented name still leaves the key null. Also hutool SecureUtil.aes requires a 16/24/32-byte key; an arbitrary-length operator-chosen string will throw at runtime.",
+   "evidence": "TikTokApiProperties.java:62-65 `/** AES encryption key for app_secret (loaded from environment variable TIKPHONE_AES_KEY) */ private String aesKey;`; TikTokAuthService.java:331-335 `byte[] keyBytes = properties.getAesKey().getBytes(); AES aes = SecureUtil.aes(keyBytes);`; application.yml tikphone.tiktok has no aes-key entry.",
+   "suggestion": "Add `aes-key: ${TIKPHONE_TIKTOK_AES_KEY:}` to application.yml, fail fast at startup with a clear message when blank or not 16/24/32 bytes (e.g. @PostConstruct validation), and fix the Javadoc."
+  },
+  {
+   "title": "Eight tables created by V1-V3 are dead schema with no entity/mapper/usage; login & audit logs never written",
+   "severity": "low",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V3__init_integration_tables.sql",
+   "line": 1,
+   "description": "follow_up_reminder (V2), message_template (V2), channel_conversation, channel_message, source_account, source_video (V3), sys_login_log and sys_audit_log (V1) have no entities, mappers, or any Java reference (verified by grep across backend main sources). FollowUpReminderJob tracks reminders only via customer.reminder_level and never writes follow_up_reminder despite its 'persistent reminders' design; AuthService performs logins but never inserts sys_login_log, so the audit trail the schema promises does not exist. tiktok_video_config.source_account_id/source_video_id reference the unused source_* tables. employee_daily_stat (V4) has an entity and mapper but nothing reads or writes it.",
+   "evidence": "grep -rn \"follow_up_reminder|message_template|channel_conversation|sys_login_log|sys_audit_log\" backend --include=*.java (main sources) returns no hits; only shedlock is referenced (ShedLockConfig.java:24).",
+   "suggestion": "Either implement the consumers (login-log insert in AuthService.login is cheap and valuable) or drop the dead tables in a migration to keep schema honest."
+  },
+  {
+   "title": "No foreign-key constraints anywhere; V6 even seeds sys_user.org_id=1 before the org row exists",
+   "severity": "low",
+   "file": "backend/tikphone-app/src/main/resources/db/migration/V6__init_seed_data.sql",
+   "line": 13,
+   "description": "Across V1-V7 not a single FOREIGN KEY is declared (customer.assigned_user_id/org_id, sales_order.customer_id, installment_payment.contract_id, tiktok_ad_account.auth_config_id, etc.). That is a defensible MyBatis-Plus-shop choice, but the app layer also performs no referential checks (e.g. SalesOrderService.createOrder never validates customer_id/org_id; QuotationController trusts phone_stock_id), so orphaned references accumulate silently. V6 itself relies on the absence of FKs: the admin user with org_id=1 (line 13) is inserted before the sys_org row (line 19-20), and sys_user_role hardcodes user_id=1/role_id=1.",
+   "evidence": "V6:12-13 `INSERT INTO sys_user (username, password, real_name, phone, org_id, status) VALUES ('admin', ..., 1, 1);` precedes V6:19-20 `INSERT INTO sys_org (org_name, ...) VALUES ('TikPhone HQ', 1, 0, ...);`; zero `FOREIGN KEY` occurrences in db/migration.",
+   "suggestion": "Add existence validation in create paths (customer, order, contract) and reorder V6 inserts; optionally add FKs on the low-write tables (sys_user_role, installment_payment.contract_id)."
+  },
+  {
+   "title": "application-test.yml: Flyway clean enabled against a real MySQL plus a hardcoded API-key-shaped Redis password",
+   "severity": "low",
+   "file": "backend/tikphone-app/src/test/resources/application-test.yml",
+   "line": 26,
+   "description": "The test profile points at a real local MySQL (jdbc:mysql://localhost:3306/tikphone_test) with `flyway.clean-disabled: false`, so any test invoking Flyway clean wipes whatever database the URL resolves to — an operational foot-gun if the URL is ever pointed at a shared instance. It also hardcodes a Redis password `AIzaSyCxgkOuuhEqLgzeUeqETl` (line 18) which has the exact prefix/shape of a Google API key; if this is a real credential it is committed secret leakage, and either way secrets do not belong in tracked config. `init-sqls: \"USE tikphone_test;\"` is redundant with the schema in the URL.",
+   "evidence": "application-test.yml:18 `password: AIzaSyCxgkOuuhEqLgzeUeqETl`; :26 `clean-disabled: false`; :27 `init-sqls: \"USE tikphone_test;\"`",
+   "suggestion": "Use Testcontainers or H2-in-MySQL-mode for tests, keep clean-disabled true unless explicitly needed, and replace the password with an env placeholder; rotate the key if it is real."
+  },
+  {
+   "title": "Seed menu/permission data inconsistent with frontend routes ('system:manage' missing; integration menus have no routes)",
+   "severity": "low",
+   "file": "frontend/src/router/index.ts",
+   "line": 79,
+   "description": "The frontend '/system' route guards on permission 'system:manage', but no sys_menu row in V6/V7 defines that permission (seed has system:org:view, system:user:view, system:role:view, system:dict:view) — so even the BOSS role's permission list never contains 'system:manage'. The page is only reachable because the router guard falls through to `next()` at line 106 when the permission check fails, i.e. the guard is also broken open. Conversely V7 seeds menu rows with paths '/integration/tiktok', '/integration/whatsapp-links', '/integration/analytics' that have no corresponding frontend routes, and V6 gives 'Dashboard' permission 'dashboard:view' which the guard treats as a wildcard boss bypass (`permissions.includes('dashboard:view')` grants every page).",
+   "evidence": "router/index.ts:79 `meta: { ..., permission: 'system:manage' }`; V6 system menus seed only `'system:org:view' ... 'system:dict:view'`; router/index.ts:100-106 `if (permissions.includes(...) || permissions.includes('dashboard:view')) { return next() } } next()`.",
+   "suggestion": "Seed a 'system:manage' permission (or change the route meta to an existing code), make the guard deny by default, and remove the dashboard:view wildcard."
+  },
+  {
+   "title": "Dashboard endpoints load the entire customer table into memory on every request",
+   "severity": "low",
+   "file": "backend/tikphone-sales/src/main/java/com/tikphone/sales/controller/DashboardController.java",
+   "line": 107,
+   "description": "summary(), sourceStats() and funnel() each run `customerMapper.selectList` with no limit (boss scope: orgId=null → full table) and compute status/level/source distributions in Java; trends() issues 2 queries per day in a loop (60 queries for 30 days). employee_daily_stat exists precisely to pre-aggregate this but is never populated. With a CRM ingesting TikTok traffic this becomes a full-table scan + heap copy per dashboard refresh — an operational hazard as data grows, though functionally correct today.",
+   "evidence": "DashboardController.java summary(): `List<Customer> allCustomers = customerMapper.selectList(new LambdaQueryWrapper<Customer>().eq(Customer::getIsDeleted, 0).eq(orgId != null, Customer::getOrgId, orgId));` followed by stream groupingBy for status/level/source.",
+   "suggestion": "Replace with GROUP BY aggregate SQL (selectMaps or XML mapper) and/or populate employee_daily_stat from a nightly job."
+  }
+ ],
+ "coverageNotes": "Verified statically only — no running MySQL was available (mysql client absent; write-test of the MySQL 1093 same-table-subquery behavior was denied by the read-only sandbox), so the V7 failure mode (definite for the uk_menu_code duplicate, documented-behavior-based for error 1093) and the Flyway checksum mismatch were not reproduced against a live flyway_schema_history. Fully read: all 7 migrations, git diffs of V1/V6 and the 4 modified Java files, BaseEntity, MybatisPlusConfig (pagination/optimistic-lock/meta-fill), all 22 entities, all mapper interfaces, the single mapper XML (TikTokClickEventMapper.xml — verified consistent with VO fields and @Param names), application.yml/application-dev.yml/application-test.yml, both pom diffs, all services/controllers/jobs that touch the data layer (Customer/FollowUp/SalesOrder/Installment/PhoneStock/User/Auth/Dict-not-deeply/WhatsAppLink/TikTokAuth/TikTokVideoConfig/ClickAnalytics/Redirect services, Stock/Quotation/Appointment/Dashboard/Customer controllers, FollowUpReminderJob/CustomerPoolReclaimJob/ClickCounterFlushJob), and frontend/src/router/index.ts for menu-route consistency. BCrypt hashes verified with python bcrypt (old V6 hash = '123456', new = 'admin123'). NOT inspected in depth: DictService, OrgController/sys_org flows, TikTokTokenRefreshJob and TikTok ad/upload client classes, RedisUtil implementation, SecurityConfig/JwtUtil, the new test suites under backend/*/src/test (only application-test.yml), frontend views/stores beyond the router, and the empty service/{impl} directory (contains no files). MEDIUM-confidence items flagged as such inside descriptions: MySQL 1093 applicability to INSERT...VALUES subqueries (documented MySQL restriction, not executed), and MP updateById exclusion of @TableLogic fields (well-known documented MP 3.5.x behavior, not executed)."
+}

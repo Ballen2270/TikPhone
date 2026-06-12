@@ -1,5 +1,6 @@
 spring:
   # MySQL
+  # WARNING: These are development-only credentials. Override for production.
   datasource:
     url: jdbc:mysql://localhost:3306/tikphone?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Africa/Lagos&allowPublicKeyRetrieval=true
     username: root

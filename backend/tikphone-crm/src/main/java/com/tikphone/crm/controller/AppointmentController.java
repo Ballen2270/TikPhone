@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.tikphone.common.base.BaseController;
 import com.tikphone.common.result.PageResult;
 import com.tikphone.common.result.R;
+import com.tikphone.common.utils.RedisUtil;
 import com.tikphone.crm.entity.Appointment;
 import com.tikphone.crm.mapper.AppointmentMapper;
 import io.swagger.v3.oas.annotations.Operation;
@@ -16,7 +17,7 @@ import org.springframework.web.bind.annotation.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 @Tag(name = "Appointment Management", description = "Store visit appointments")
 @RestController
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class AppointmentController extends BaseController {
 
     private final AppointmentMapper appointmentMapper;
-    private final AtomicInteger seq = new AtomicInteger(0);
+    private final RedisUtil redisUtil;
 
     @Operation(summary = "List appointments")
     @GetMapping
@@ -85,8 +86,9 @@ public class AppointmentController extends BaseController {
     }
 
     private String generateAppointmentNo() {
-        return String.format("APT-%s-%03d",
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")),
-                seq.incrementAndGet());
+        String datePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String key = RedisUtil.SEQ_PREFIX + "appointment:" + datePart;
+        Long seq = redisUtil.incrementWithTtl(key, 2, TimeUnit.DAYS);
+        return String.format("APT-%s-%03d", datePart, seq);
     }
 }

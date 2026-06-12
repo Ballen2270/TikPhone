@@ -13,6 +13,6 @@ export function getCurrentUser(): Promise<CurrentUserVO> {
   return request.get('/auth/current-user')
 }
 
-export function refreshToken(): Promise<LoginVO> {
-  return request.post('/auth/refresh')
+export function refreshToken(refreshTokenValue: string): Promise<LoginVO> {
+  return request.post('/auth/refresh', { refreshToken: refreshTokenValue })
 }

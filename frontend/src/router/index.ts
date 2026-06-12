@@ -10,7 +10,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: () => import('@/components/layout/MainLayout.vue'),
-    redirect: '/customers',
+    redirect: '/dashboard',
     children: [
       {
         path: 'dashboard',
@@ -101,6 +101,8 @@ router.beforeEach((to, _from, next) => {
       // Allow if has specific permission or is boss (has all via dashboard)
       return next()
     }
+    // No permission - redirect to login (user should not be on this route)
+    return next('/login')
   }
 
   next()

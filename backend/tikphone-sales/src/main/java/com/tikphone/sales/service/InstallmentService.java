@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.tikphone.common.exception.BizException;
 import com.tikphone.common.result.PageResult;
 import com.tikphone.common.result.R;
+import com.tikphone.common.utils.RedisUtil;
 import com.tikphone.sales.entity.InstallmentContract;
 import com.tikphone.sales.entity.InstallmentPayment;
 import com.tikphone.sales.mapper.InstallmentContractMapper;
@@ -20,14 +21,14 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
 public class InstallmentService extends ServiceImpl<InstallmentContractMapper, InstallmentContract> {
 
     private final InstallmentPaymentMapper paymentMapper;
-    private final AtomicInteger seq = new AtomicInteger(0);
+    private final RedisUtil redisUtil;
 
     public R<PageResult<InstallmentContract>> listContracts(int page, int size, Integer status, Long customerId) {
         LambdaQueryWrapper<InstallmentContract> wrapper = new LambdaQueryWrapper<InstallmentContract>()
@@ -76,14 +77,39 @@ public class InstallmentService extends ServiceImpl<InstallmentContractMapper, I
         if (contract == null) throw new BizException(5001, "Contract not found");
 
         payment.setContractId(contractId);
+        payment.setPaymentDate(java.time.LocalDateTime.now());
         payment.setStatus(2); // Paid
         paymentMapper.insert(payment);
 
         // Update contract paid amount
         contract.setPaidAmount(contract.getPaidAmount().add(payment.getAmount()));
+
+        // Update remaining amount
+        if (contract.getRemainingAmount() != null) {
+            contract.setRemainingAmount(contract.getRemainingAmount().subtract(payment.getAmount()));
+        }
+
         contract.setRemainingPayments(contract.getRemainingPayments() - 1);
         if (contract.getRemainingPayments() <= 0) {
             contract.setStatus(3); // Settled
+            contract.setNextPaymentDate(null); // No more payments
+        } else {
+            // Advance next_payment_date to the next pending period
+            InstallmentPayment nextPending = paymentMapper.selectOne(
+                    new LambdaQueryWrapper<InstallmentPayment>()
+                            .eq(InstallmentPayment::getContractId, contractId)
+                            .eq(InstallmentPayment::getStatus, 1) // Pending
+                            .orderByAsc(InstallmentPayment::getPeriodNumber)
+                            .last("LIMIT 1"));
+            if (nextPending != null) {
+                // Set next payment date to one month from now (standard monthly installment)
+                contract.setNextPaymentDate(java.time.LocalDateTime.now().plusMonths(1));
+            }
+
+            // If contract was overdue, restore to active status after successful payment
+            if (contract.getStatus() != null && contract.getStatus() == 4) {
+                contract.setStatus(2); // Active (was overdue, now paid)
+            }
         }
         this.updateById(contract);
         return R.ok();
@@ -108,8 +134,9 @@ public class InstallmentService extends ServiceImpl<InstallmentContractMapper, I
     }
 
     private String generateContractNo() {
-        return String.format("INST-%s-%03d",
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")),
-                seq.incrementAndGet());
+        String datePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String key = RedisUtil.SEQ_PREFIX + "installment:" + datePart;
+        Long seq = redisUtil.incrementWithTtl(key, 2, TimeUnit.DAYS);
+        return String.format("INST-%s-%03d", datePart, seq);
     }
 }

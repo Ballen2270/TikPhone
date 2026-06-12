@@ -10,7 +10,7 @@ INSERT INTO sys_role (role_name, role_code, description) VALUES
 
 -- Seed admin user (password: admin123, BCrypt hash)
 INSERT INTO sys_user (username, password, real_name, phone, org_id, status) VALUES
-('admin', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iAt6Z5EHsM8lE9lBOsl7iKTVKIUi', 'Admin', '+2348000000001', 1, 1);
+('admin', '$2a$10$Ym4dnHLQ7ERGDADLdZEGLe8hameTZJ6Gl3s9rUviKYw3P7wxX4U2q', 'Admin', '+2348000000001', 1, 1);
 
 -- Assign admin to BOSS role
 INSERT INTO sys_user_role (user_id, role_id) VALUES (1, 1);

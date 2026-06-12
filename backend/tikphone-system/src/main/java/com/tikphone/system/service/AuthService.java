@@ -88,6 +88,9 @@ public class AuthService {
         // Build current user VO
         CurrentUserVO currentUser = buildCurrentUser(user, roleIds);
 
+        // Cache permissions in Redis for the JWT filter to load
+        cachePermissions(user.getId(), currentUser.getPermissions());
+
         return LoginVO.builder()
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
@@ -123,9 +126,40 @@ public class AuthService {
     }
 
     /**
-     * Refresh access token
+     * Refresh access token using refresh token (does NOT require valid access token)
      */
-    public LoginVO refresh(Long userId) {
+    public LoginVO refreshByRefreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+
+        // Parse and validate the refresh token
+        io.jsonwebtoken.Claims claims;
+        try {
+            claims = jwtUtil.parseToken(refreshToken);
+        } catch (io.jsonwebtoken.JwtException e) {
+            throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+
+        // Verify it is indeed a refresh token
+        String type = claims.get("type", String.class);
+        if (!"refresh".equals(type)) {
+            throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+
+        Long userId;
+        try {
+            userId = Long.parseLong(claims.getSubject());
+        } catch (NumberFormatException e) {
+            throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+
+        // Check that the refresh token matches the one stored in Redis
+        String storedRefresh = redisUtil.get(RedisUtil.REFRESH_PREFIX + userId);
+        if (storedRefresh == null || !storedRefresh.equals(refreshToken)) {
+            throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+
         SysUser user = userMapper.selectById(userId);
         if (user == null || user.getStatus() != 1) {
             throw new BizException(ErrorCode.AUTH_TOKEN_INVALID);
@@ -142,19 +176,32 @@ public class AuthService {
         }
 
         String accessToken = jwtUtil.generateAccessToken(user.getId(), user.getUsername(), user.getOrgId(), roleCodes);
-        String refreshToken = jwtUtil.generateRefreshToken(user.getId());
+        String newRefreshToken = jwtUtil.generateRefreshToken(user.getId());
 
         redisUtil.storeToken(accessToken, String.valueOf(user.getId()), 30);
-        redisUtil.set(RedisUtil.REFRESH_PREFIX + user.getId(), refreshToken, 7, TimeUnit.DAYS);
+        redisUtil.set(RedisUtil.REFRESH_PREFIX + user.getId(), newRefreshToken, 7, TimeUnit.DAYS);
 
         CurrentUserVO currentUser = buildCurrentUser(user, roleIds);
 
+        // Cache permissions in Redis
+        cachePermissions(user.getId(), currentUser.getPermissions());
+
         return LoginVO.builder()
                 .accessToken(accessToken)
-                .refreshToken(refreshToken)
+                .refreshToken(newRefreshToken)
                 .expiresIn(30 * 60L)
                 .user(currentUser)
                 .build();
+    }
+
+    /**
+     * Cache user permissions in Redis for the JWT filter
+     */
+    private void cachePermissions(Long userId, List<String> permissions) {
+        if (CollUtil.isNotEmpty(permissions)) {
+            redisUtil.set(RedisUtil.PERM_PREFIX + userId,
+                    String.join(",", permissions), 30, TimeUnit.MINUTES);
+        }
     }
 
     private CurrentUserVO buildCurrentUser(SysUser user, List<Long> roleIds) {

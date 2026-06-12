@@ -48,6 +48,8 @@ knife4j:
     language: zh_cn
 
 # Custom JWT config
+# WARNING: In production, override tikphone.jwt.secret via environment variable or vault.
+# Never use the default secret key in production.
 tikphone:
   jwt:
     secret: TikPhoneSecretKeyFor2026MustBeAtLeast32CharsLong!!
@@ -60,6 +62,7 @@ tikphone:
     callback-path: /api/v1/tiktok/auth/callback
     token-refresh-before-expiry-hours: 4
     token-check-interval-hours: 20
+    token-check-interval-ms: 72000000  # 20 hours in milliseconds (used by @Scheduled)
     default-whatsapp-url: https://wa.me/2348000000000
   # Integration async config
   integration:

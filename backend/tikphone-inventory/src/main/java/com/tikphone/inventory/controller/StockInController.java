@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.tikphone.common.base.BaseController;
 import com.tikphone.common.result.PageResult;
 import com.tikphone.common.result.R;
+import com.tikphone.common.utils.RedisUtil;
 import com.tikphone.inventory.entity.PhoneStock;
 import com.tikphone.inventory.entity.StockInRecord;
 import com.tikphone.inventory.mapper.PhoneStockMapper;
@@ -13,11 +14,13 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 
 @Tag(name = "Stock In", description = "Inbound inventory records")
 @RestController
@@ -27,7 +30,7 @@ public class StockInController extends BaseController {
 
     private final StockInRecordMapper stockInMapper;
     private final PhoneStockMapper phoneStockMapper;
-    private final AtomicInteger seq = new AtomicInteger(0);
+    private final RedisUtil redisUtil;
 
     @Operation(summary = "List stock-in records")
     @GetMapping
@@ -45,6 +48,7 @@ public class StockInController extends BaseController {
     @Operation(summary = "Create stock-in record (also creates phone_stock)")
     @PostMapping
     @PreAuthorize("hasAuthority('inventory:stockin:view')")
+    @Transactional
     public R<StockInRecord> create(@RequestBody StockInRecord record) {
         record.setStockInNo(generateStockInNo());
         record.setOperatorId(getCurrentUserId());
@@ -61,7 +65,7 @@ public class StockInController extends BaseController {
         stock.setPurchaseCost(record.getPurchaseCost());
         stock.setOrgId(record.getOrgId());
         stock.setStatus(1); // In stock
-        stock.setStockInDate(java.time.LocalDate.now());
+        stock.setStockInDate(LocalDate.now());
         phoneStockMapper.insert(stock);
 
         record.setPhoneStockId(stock.getId());
@@ -70,8 +74,9 @@ public class StockInController extends BaseController {
     }
 
     private String generateStockInNo() {
-        return String.format("SI-%s-%03d",
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")),
-                seq.incrementAndGet());
+        String datePart = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String key = RedisUtil.SEQ_PREFIX + "stockin:" + datePart;
+        Long seq = redisUtil.incrementWithTtl(key, 2, TimeUnit.DAYS);
+        return String.format("SI-%s-%03d", datePart, seq);
     }
 }

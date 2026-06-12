@@ -1,0 +1,113 @@
+{
+ "findings": [
+  {
+   "title": "DELETE /api/v1/customers/{id} is a silent no-op (logic-delete field set via updateById)",
+   "severity": "high",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-crm/src/main/java/com/tikphone/crm/controller/CustomerController.java",
+   "line": 67,
+   "description": "Frontend deleteCustomer(id) (frontend/src/api/customer.ts:20-22, wired through stores/customer.ts remove()) maps to this endpoint. The handler flips isDeleted manually and calls updateById. But BaseEntity declares `@TableLogic private Integer isDeleted;` (tikphone-common/src/main/java/com/tikphone/common/base/BaseEntity.java:31-32) and application.yml sets `logic-delete-field: isDeleted`. With MyBatis-Plus logic delete enabled, the logic-delete column is excluded from the SET clause of updateById (documented MP behavior: the logic-delete field cannot be updated via update methods). Result: the endpoint returns code 200 'success' but the customer is never deleted — it reappears on the next list fetch. The row's updateTime/version are touched, so it even resorts to the top of the list (orderByDesc(updateTime)).",
+   "evidence": "CustomerController.java:67-74: `public R<Void> delete(@PathVariable Long id) { Customer c = customerService.getById(id); if (c != null) { c.setIsDeleted(1); customerService.updateById(c); } return R.ok(); }` + BaseEntity.java: `@TableLogic private Integer isDeleted;` + application.yml: `logic-delete-field: isDeleted`",
+   "suggestion": "Replace the manual flag flip with `customerService.removeById(id)` (MP generates `UPDATE customer SET is_deleted=1 WHERE id=? AND is_deleted=0`). Also consider returning 404/CUSTOMER_NOT_FOUND when the row does not exist instead of silent success."
+  },
+  {
+   "title": "All /api/v1/auth/** endpoints are permitAll — leftover 'dev only' rule disables authentication on current-user/refresh/password/logout",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-app/src/main/java/com/tikphone/config/SecurityConfig.java",
+   "line": 40,
+   "description": "Line 36 already permits only /auth/login and /auth/refresh, but line 40 (commented '// Flyway repair (dev only)') blanket-permits every auth endpoint, including GET /api/v1/auth/current-user, POST /api/v1/auth/logout, POST /api/v1/auth/refresh and PUT /api/v1/auth/password. Unauthenticated callers reach the controller with an empty SecurityContext (getCurrentUserId() returns null), producing 500s/BizExceptions instead of clean 401s, and the security layer for these endpoints is gone. This is an operational hazard and a defense-in-depth regression rather than a directly exploitable data leak (the handlers fail on null userId).",
+   "evidence": "SecurityConfig.java:36-40: `.requestMatchers(\"/api/v1/auth/login\", \"/api/v1/auth/refresh\").permitAll() ... // Flyway repair (dev only)\\n.requestMatchers(\"/api/v1/auth/**\").permitAll()`",
+   "suggestion": "Delete the `/api/v1/auth/**` permitAll line; keep only /auth/login (and /auth/refresh if the refresh flow is fixed to validate the refresh token instead of the SecurityContext)."
+  },
+  {
+   "title": "Token refresh flow is broken end-to-end: refresh token issued, stored, but never sent by frontend nor validated by backend — sessions hard-expire after 30 minutes",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-system/src/main/java/com/tikphone/system/service/AuthService.java",
+   "line": 131,
+   "description": "Contract mismatch on POST /api/v1/auth/refresh. (1) Backend: `refresh(Long userId)` takes the userId from the SecurityContext (AuthController.java:47-50 `refresh() { return R.ok(authService.refresh(getCurrentUserId())); }`) — i.e. it requires a still-valid ACCESS token; the refreshToken it issues and stores in Redis (AuthService.java:82,151 `redisUtil.set(RedisUtil.REFRESH_PREFIX + user.getId(), refreshToken, 7, TimeUnit.DAYS)`) is never read or validated anywhere (grep for REFRESH_PREFIX shows only writes). (2) Frontend: api/auth.ts:16-18 defines `refreshToken()` posting an empty body, but it is never invoked by any store/view/interceptor; the axios request interceptor only ever attaches localStorage 'access_token'. JwtUtil.ACCESS_TOKEN_EXPIRY = 30*60*1000 and Redis token TTL = 30 minutes, so every user is forcibly logged out (actually stuck — see the 401-vs-403 finding) after 30 minutes regardless of activity, and the stored refresh_token is dead weight in localStorage (also an XSS-readable credential that serves no purpose).",
+   "evidence": "AuthController.java:47-50: `@PostMapping(\"/refresh\") public R<LoginVO> refresh() { return R.ok(authService.refresh(getCurrentUserId())); }` — no refresh-token parameter; frontend api/auth.ts:16-18: `export function refreshToken(): Promise<LoginVO> { return request.post('/auth/refresh') }` with zero call sites in src/ outside tests.",
+   "suggestion": "Make /auth/refresh accept the refresh token in the body, validate it against JwtUtil + the Redis REFRESH_PREFIX entry, and add an axios 401-response retry that calls refreshToken() once before redirecting to /login."
+  },
+  {
+   "title": "Frontend redirects to login only on HTTP 401, but backend emits 403 for expired/missing tokens — expired sessions show '没有权限' forever instead of re-login",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/api/index.ts",
+   "line": 35,
+   "description": "The axios response interceptor clears tokens and routes to /login only when status === 401, and shows a permission toast on 403. On the backend there is no path that produces 401 for an expired token: SecurityConfig configures no exceptionHandling()/authenticationEntryPoint (grep across backend finds none), so Spring Security's default Http403ForbiddenEntryPoint answers unauthenticated requests rejected by `.anyRequest().authenticated()` with HTTP 403; @PreAuthorize denials also map to 403 via GlobalExceptionHandler.handleAccessDenied. The only 401 producer is the BadCredentialsException handler, which is never thrown (login failure throws BizException(AUTH_LOGIN_FAILED) -> HTTP 400). Net effect: when the 30-minute access token expires, every API call returns 403, the user sees the misleading message '没有权限执行此操作' on every action, and is never redirected to the login page (stale token stays in localStorage, so the router guard keeps letting them in).",
+   "evidence": "index.ts:35-41: `if (error.response?.status === 401) { ... router.push('/login') } else if (error.response?.status === 403) { ElMessage.error('没有权限执行此操作') }` vs SecurityConfig.java (no authenticationEntryPoint configured) and GlobalExceptionHandler.java: `@ExceptionHandler(AccessDeniedException.class) ... ResponseEntity.status(HttpStatus.FORBIDDEN)`",
+   "suggestion": "Register an AuthenticationEntryPoint in SecurityConfig that returns 401 (e.g. `.exceptionHandling(e -> e.authenticationEntryPoint((req,res,ex) -> res.sendError(401)))`), or have the JWT filter short-circuit expired tokens with 401; alternatively make the frontend also clear auth + redirect on 403 when no token-validated session exists."
+  },
+  {
+   "title": "GET /api/v1/customers trusts client-supplied orgId and applies no org scoping — cross-org customer data visible to any user with crm:customer:view",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-crm/src/main/java/com/tikphone/crm/controller/CustomerController.java",
+   "line": 37,
+   "description": "The list endpoint takes `@RequestParam(required = false) Long orgId` straight from the query string and passes it to listCustomers; when omitted, no org filter is applied at all, and getDetail(id) has no org check either. This is inconsistent with the explicitly intended tenancy model visible in DashboardController.java:39 (`Long orgId = SecurityUtil.isBoss() ? null : getCurrentOrgId();`), where non-boss users are restricted to their own org. A sales user from store A can enumerate store B's customers (names + phone numbers) by simply calling GET /api/v1/customers, or pass any orgId. POST create similarly accepts a client-set orgId (line 53 only fills it when null). The frontend never sends orgId (stores/customer.ts builds params from page/size/keyword/status/level/sourcePlatform/inPool only), confirming the parameter is purely attacker/typo surface.",
+   "evidence": "CustomerController.java:30-39: `@RequestParam(required = false) Long orgId ... return customerService.listCustomers(page, size, keyword, status, level, assignedUserId, sourcePlatform, orgId, inPool);` vs DashboardController.java:39: `Long orgId = SecurityUtil.isBoss() ? null : getCurrentOrgId();`",
+   "suggestion": "Derive orgId server-side like the dashboard does (`SecurityUtil.isBoss() ? requestedOrgId : getCurrentOrgId()`), and enforce the same scoping in getDetail/update/delete."
+  },
+  {
+   "title": "customerNo generated from in-memory AtomicInteger collides with UNIQUE uk_customer_no after restart — POST /api/v1/customers 500s",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-crm/src/main/java/com/tikphone/crm/service/CustomerService.java",
+   "line": 271,
+   "description": "generateCustomerNo() builds `CUS-YYYYMMDD-NNN` from `customerNoSeq` (line 34, `new AtomicInteger(0)`), which resets to 0 on every JVM restart and is per-instance. customer_no has `UNIQUE KEY uk_customer_no` (V2__init_crm_tables.sql:51). After any same-day restart (or with two app instances), the next createCustomer regenerates an already-used number, the insert violates the unique key, and the frontend create-customer dialog (CustomerView.vue handleAddCustomer) gets a 500/'Internal server error'. The counter also never resets per day, so the %03d zero-padding overflows past 999 and the format claim in the comment ('e.g. CUS-20260610-001') drifts.",
+   "evidence": "CustomerService.java:34: `private final AtomicInteger customerNoSeq = new AtomicInteger(0);` and 271-274: `String datePart = LocalDateTime.now().format(...\"yyyyMMdd\"); int seq = customerNoSeq.incrementAndGet(); return String.format(\"CUS-%s-%03d\", datePart, seq);` + V2 migration line 51: `UNIQUE KEY uk_customer_no (customer_no)`",
+   "suggestion": "Derive the sequence from the database (e.g. Redis INCR on key `customer_no:{yyyyMMdd}`, a sequence table, or MAX(customer_no) for the day inside the transaction), and surface duplicate-key as a retry instead of 500."
+  },
+  {
+   "title": "POST /api/v1/follow-ups nextFollowUpTime suffers timezone shift: JS Date serialized as UTC 'Z' string, parsed into LocalDateTime",
+   "severity": "medium",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/customer/CustomerView.vue",
+   "line": 303,
+   "description": "The follow-up dialog binds `followUp.nextFollowUpTime` to `<el-date-picker type=\"datetime\">` (line 191), which yields a JS Date; axios JSON.stringify turns it into a UTC ISO string like '2026-06-12T07:30:00.000Z'. The backend field is `private LocalDateTime nextFollowUpTime` (FollowUpRecord.java), and the app's ObjectMapper is the bare JacksonConfig bean (JavaTimeModule, default lenient LocalDateTimeDeserializer), which strips the trailing 'Z' and stores the UTC wall-clock as local time. With the business in Africa/Lagos (UTC+1, per application.yml time-zone) and operators possibly in UTC+8, the persisted follow-up reminder time is off by 1-8 hours, which then feeds the dashboard 'followUpCustomers' KPI and reminder queries (Customer.nextFollowUpTime BETWEEN startOfDay/endOfDay). Field names themselves (customerId/followUpType/content/customerFeedback/nextFollowUpTime) all match FollowUpRecord — only the datetime value semantics are wrong.",
+   "evidence": "CustomerView.vue:191 `<el-date-picker v-model=\"followUp.nextFollowUpTime\" type=\"datetime\" .../>` and :303 `await request.post('/follow-ups', { customerId: customerStore.current!.id, ...followUp.value })`; FollowUpRecord.java: `private LocalDateTime nextFollowUpTime;`",
+   "suggestion": "Format the picker value explicitly (el-date-picker `value-format=\"YYYY-MM-DD HH:mm:ss\"`) so a plain local string is sent, and/or configure the backend deserializer with an explicit pattern/zone instead of relying on lenient Z-stripping."
+  },
+  {
+   "title": "JacksonConfig replaces Spring Boot's ObjectMapper — spring.jackson date-format/time-zone in application.yml are dead config",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-common/src/main/java/com/tikphone/common/config/JacksonConfig.java",
+   "line": 17,
+   "description": "Declaring a raw `@Bean ObjectMapper` overrides Boot's Jackson2ObjectMapperBuilder auto-configuration, so `spring.jackson.date-format: yyyy-MM-dd HH:mm:ss` and `time-zone: Africa/Lagos` (application.yml:13-15) are silently ignored. LocalDateTime fields serialize as ISO-8601 ('2026-06-12T10:30:00'), and the frontend renders them raw (CustomerView.vue:109-111 `{{ customerStore.current.firstContactTime || '-' }}`), so users see the 'T' separator. Frontend types declare these fields as plain `string`, so nothing breaks — it is a cosmetic/config-drift inconsistency.",
+   "evidence": "JacksonConfig.java: `@Bean public ObjectMapper objectMapper() { ObjectMapper mapper = new ObjectMapper(); mapper.registerModule(new JavaTimeModule()); ... }` vs application.yml:13-15 `jackson: date-format: yyyy-MM-dd HH:mm:ss / time-zone: Africa/Lagos`",
+   "suggestion": "Drop the custom bean (Boot already registers JavaTimeModule and honors the yml settings), or build it via Jackson2ObjectMapperBuilderCustomizer so yml config still applies."
+  },
+  {
+   "title": "PUT /api/v1/auth/password is a no-op stub that returns success without changing anything",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-system/src/main/java/com/tikphone/system/controller/AuthController.java",
+   "line": 53,
+   "description": "changePassword accepts oldPassword/newPassword as query params (passwords in query strings end up in access logs) and returns R.ok() without invoking any service — the comment claims delegation that does not exist. No frontend caller today, but any future UI wired to it would report 'password changed' while the old password keeps working. It is also publicly reachable due to the `/api/v1/auth/**` permitAll rule.",
+   "evidence": "AuthController.java:53-57: `@PutMapping(\"/password\") public R<Void> changePassword(@RequestParam String oldPassword, @RequestParam String newPassword) { // Delegated to UserService via password change logic\\n return R.ok(); }`",
+   "suggestion": "Implement it (verify old password with PasswordEncoder, update hash, invalidate tokens) or delete the endpoint; move passwords into a request body."
+  },
+  {
+   "title": "Frontend router permission guard always falls through to next() — permission meta is decorative",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/router/index.ts",
+   "line": 100,
+   "description": "In beforeEach, when `to.meta.permission` is set and the user's permissions do NOT include it, the if-block simply does not return — control reaches the final `next()` and navigation is allowed anyway. The `permissions.includes('dashboard:view')` shortcut also grants every route to anyone holding dashboard:view. Backend @PreAuthorize still blocks the API calls (user gets 403 toasts), so this is UI-level only.",
+   "evidence": "router/index.ts: `if (to.meta.permission) { const permissions = JSON.parse(localStorage.getItem('permissions') || '[]'); if (permissions.includes(to.meta.permission as string) || permissions.includes('dashboard:view')) { return next() } } next()` — no else/redirect branch.",
+   "suggestion": "Redirect to a 403 page or the default route when the permission check fails, and key the boss shortcut off roleCodes ('BOSS') instead of dashboard:view."
+  },
+  {
+   "title": "Dashboard KPI card '今日到店' displays appointmentCustomers — backend provides no 'visited today' metric",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/frontend/src/views/dashboard/DashboardView.vue",
+   "line": 88,
+   "description": "Cards index 4 ('今日预约到店') and 5 ('今日到店') are both fed from `summary.appointmentCustomers`, so two differently-labeled KPIs always show identical numbers. The backend /api/v1/dashboard/summary returns no key for store visits (status 7) today; all other consumed keys (newCustomers, contactedCustomers, uncontactedCustomers, followUpCustomers, closedOrders, salesAmount) match DashboardController exactly.",
+   "evidence": "DashboardView.vue:87-88: `kpiCards.value[4].value = summary.appointmentCustomers || 0; kpiCards.value[5].value = summary.appointmentCustomers || 0` — DashboardController.summary() puts no 'visitedCustomers' key.",
+   "suggestion": "Add a `visitedCustomers` KPI (customerStatus == 7 with lastContactTime today) to DashboardController.summary() and bind card 5 to it."
+  },
+  {
+   "title": "Large dead-API surface: ~50 backend endpoints have no frontend caller; several frontend API functions/store actions have no UI trigger",
+   "severity": "low",
+   "file": "/Users/yanjoy/codeWorkSpace/vscode/TikPhone/backend/tikphone-crm/src/main/java/com/tikphone/crm/controller/FollowUpController.java",
+   "line": 17,
+   "description": "Verified contract matrix: every frontend call has a matching backend endpoint (no broken frontend->backend calls). Paths align because axios baseURL '/api/v1' + Vite proxy '/api'->:8080 (no rewrite) + controllers mapped at absolute '/api/v1/...' with context-path '/'. All matched: auth login/logout/current-user/refresh; customers list({page,size,keyword,status,level,sourcePlatform,inPool} == @RequestParam names; PageResult{records,total,current,size} == frontend type)/get/create/update/delete/status/level/assign/pool/reclaim/needs(get+put, CustomerNeed fields identical); dashboard summary/trends?days/sales-ranking?limit/source-stats/funnel (all consumed keys match); raw POST /follow-ups from CustomerView (fields match FollowUpRecord). Backend endpoints with NO frontend caller (the 9 sidebar views FollowUpView/QuotationView/AppointmentView/OrderView/InventoryView/StockInView/StockOutView/InstallmentView/SystemView are '模块开发中' placeholders with zero HTTP calls): GET /api/v1/follow-ups, /follow-ups/reminders, /follow-ups/overdue; all /api/v1/quotations (GET, POST, PUT /{id}/status); all /api/v1/appointments (GET, POST, PUT /{id}/status, GET /today); all /api/v1/orders (GET, POST, PUT /{id}/status); all /api/v1/installments (GET, GET /{id}, POST, GET+POST /{id}/payments, GET /overdue); all /api/v1/phone-stock (GET, GET /imei/{imei}, POST, PUT /{id}/status, GET /stats); GET+POST /api/v1/stock-in; GET+POST /api/v1/stock-out; all /api/v1/dicts; all /api/v1/users (incl. PUT /{id}/reset-password, /{id}/resign-transfer); all /api/v1/analytics/clicks/*; all /api/v1/tiktok/auth/*, /tiktok/marketing/*, /tiktok/videos/*; all /api/v1/whatsapp/links/*; POST /api/v1/customers/batch-assign; PUT /api/v1/auth/password. (GET /t/{videoCode} is intentionally public for TikTok redirects, not SPA-called.) Unused frontend code: api/auth.ts refreshToken(); api/customer.ts getCustomerPool/reclaimCustomer/getCustomerNeeds; store actions remove/changeStatus/changeLevel/assign/saveNeeds are exported but CustomerView's handleEdit/handleAction are empty TODO stubs, so update/delete/status/level/assign features have no UI path.",
+   "evidence": "Example: FollowUpController.java:24-61 defines GET /, /reminders, /overdue — `grep -rn \"follow-ups\" frontend/src` matches only the POST in CustomerView.vue:303. CustomerView.vue:315-327: `function handleEdit(): void { // TODO: open edit dialog } function handleAction(command: string): void { if (command === 'status') { // TODO ... } }`",
+   "suggestion": "Either build the placeholder views against the existing endpoints or prune/feature-flag the unreferenced controllers; wire CustomerView's TODO dialogs to the already-implemented store actions."
+  }
+ ],
+ "coverageNotes": "Fully read: frontend/src/api/{index,auth,customer,dashboard}.ts, types/index.ts, stores/{auth,customer}.ts, router/index.ts, views {Login,Customer,Dashboard,FollowUp}View.vue, AppSidebar.vue, vite.config.ts; backend AuthController, CustomerController, DashboardController, FollowUpController, AuthService, CustomerService, SecurityConfig, JwtAuthenticationFilter, BaseController, BaseEntity, SecurityUtil, R, PageResult, ErrorCode, GlobalExceptionHandler, JacksonConfig, Customer/CustomerNeed/FollowUpRecord entities, LoginDTO/LoginVO/CurrentUserVO, application.yml, relevant V2 migration lines. NOT fully read (only @RequestMapping signatures grepped, since they have zero frontend callers): Appointment/Quotation/PhoneStock/StockIn/StockOut/Installment/SalesOrder/Dict/User controllers and all tikphone-integration controllers + their services/DTOs; FollowUpService body; JwtUtil/RedisUtil bodies (only expiry/TTL lines); MainLayout.vue beyond the fetchCurrentUser line; the 8 other placeholder views (verified via grep that none contain request./axios/fetch calls); frontend __tests__ and backend test sources; V1/V3-V7 migrations; application-dev profile (not present in repo as far as ls showed — only application.yml found by grep). Three findings rely on documented framework behavior asserted from knowledge, not executed locally: MyBatis-Plus excluding @TableLogic fields from updateById SET clauses, Spring Security defaulting to Http403ForbiddenEntryPoint when no AuthenticationEntryPoint is configured, and Jackson's lenient LocalDateTimeDeserializer stripping trailing 'Z'. Nothing was run (no build, no server, no DB); CORS behavior in non-proxied deployments and the production static-serving topology were not assessed."
+}

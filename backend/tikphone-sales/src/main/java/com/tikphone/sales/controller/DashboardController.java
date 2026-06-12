@@ -80,6 +80,14 @@ public class DashboardController extends BaseController {
                 .between(Customer::getLastContactTime, startOfDay, endOfDay));
         kpi.put("appointmentCustomers", appointments);
 
+        // Today's store visits (customers who actually arrived, status >= 7)
+        long storeVisits = customerMapper.selectCount(new LambdaQueryWrapper<Customer>()
+                .eq(Customer::getIsDeleted, 0)
+                .eq(orgId != null, Customer::getOrgId, orgId)
+                .ge(Customer::getCustomerStatus, 7) // Arrived at store or later
+                .between(Customer::getLastContactTime, startOfDay, endOfDay));
+        kpi.put("storeVisits", storeVisits);
+
         // Today's closed orders
         long closedOrders = orderMapper.selectCount(new LambdaQueryWrapper<SalesOrder>()
                 .eq(SalesOrder::getIsDeleted, 0)

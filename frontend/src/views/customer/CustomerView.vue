@@ -188,7 +188,7 @@
           <el-input v-model="followUp.customerFeedback" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item label="下次跟进">
-          <el-date-picker v-model="followUp.nextFollowUpTime" type="datetime" placeholder="选择时间" />
+          <el-date-picker v-model="followUp.nextFollowUpTime" type="datetime" placeholder="选择时间" value-format="YYYY-MM-DD HH:mm:ss" />
         </el-form-item>
       </el-form>
       <template #footer>
